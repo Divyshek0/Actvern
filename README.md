@@ -2,7 +2,7 @@
 
 An experimental, self-hostable governance and testing platform for AI agents, aimed at individual developers and small teams.
 
-**Development status:** local proof of concept, with workspace isolation, PostgreSQL persistence and an optional model/identity integration. Do not deploy publicly or use real customer data, production credentials or live tools. This is not a production security guarantee.
+**Development status:** local proof of concept, with workspace isolation, local-first policy management and optional model/identity integration. Do not deploy publicly or use real customer data, production credentials or live tools. This is not a production security guarantee.
 
 ## End-to-end demo
 
@@ -16,6 +16,22 @@ An experimental, self-hostable governance and testing platform for AI agents, ai
 5. Each workspace has its own mock record, requests and audit history. The bootstrap token cannot read workspace data; a workspace administrator cannot see or approve another workspace's operations.
 
 The Phase 3 dashboard creates a workspace, then lets you register an agent in the Agent registry. The legacy demo is still available at /demo. Tokens are held in memory in the tab; closing it loses that demo session. Workspace administrator tokens expire after 24 hours, and agent credentials expire after one hour by default. There is no account recovery/renewal mechanism yet.
+
+## Actvern Local on Windows — recommended quickstart
+
+Install Python 3.12+ and Node.js 22.12+ first, clone/download the repository, and open PowerShell inside it. Run:
+
+```powershell
+.\Start-Actvern.ps1
+```
+
+The launcher creates a virtual environment, installs dependencies, builds the React dashboard, migrates the local SQLite database, and starts Actvern at `http://127.0.0.1:8000`. It stores persistent data and a randomly generated bootstrap credential under `%LOCALAPPDATA%\Actvern`. The terminal displays that local credential; paste it into the dashboard to create a workspace or recover access to a previously saved one. Do not share or commit the credential. Ctrl+C stops the local server.
+
+The launcher makes an integrity-checked local SQLite backup before a detected schema-version change; backups stay under the local data directory and never include the bootstrap credential file. A manual backup is available with `python scripts/backup_local.py --source <database> --destination <new-backup-file>`. No existing backup is overwritten. Preserve your bootstrap credential separately.
+
+The launcher accepts `-Port 8001`, `-NoBrowser`, `-PrepareOnly` and an explicit `-DataDir`. It never changes system-wide PowerShell execution policy, never binds to all network interfaces, and never uses a preconfigured remote database. If your PowerShell policy restricts scripts, inspect the script and use the manual commands below instead.
+
+Actvern Local runs independently; the future public registration/optional remote monitoring service is not implemented. There is no automatic cloud registration or monitoring.
 
 ## Quickstart — SQLite development demo
 
@@ -43,7 +59,7 @@ uvicorn app.main:from_environment --factory --host 127.0.0.1 --port 8000
 
 Build the React dashboard first using the commands in the next section. Open http://127.0.0.1:8000 and paste the generated token. Test the three operations, resolve the pending update, and inspect the audit trail. The API reference is available at /docs.
 
-The default database is `data/demo-v3.sqlite3` and is created locally. Older local demo databases are not modified automatically. Use the new default for a clean v3 demo, or migrate a disposable database deliberately with Alembic.
+The default database is `data/demo-v4.sqlite3` and is created locally. Older local demo databases are not modified automatically. Use the new default for a clean v3 demo, or migrate a disposable database deliberately with Alembic.
 
 ## React dashboard
 
@@ -58,7 +74,7 @@ cd ..
 
 The FastAPI app serves the compiled dashboard at /. If the frontend is not built, the legacy console is served instead. For frontend development, run `npm run dev` in frontend while the API runs on port 8000. The Vite proxy connects to the local API. Never publish the local prototype directly to the internet.
 
-The dashboard includes workspace overview, agent registration and revocation, approval inbox, audit events, direct tools and a chat playground. Direct tools work without a model key.
+The dashboard includes workspace overview, agent registration, credential rotation and revocation, approval inbox, audit export, local workspace recovery, versioned Policy Studio with non-executing replay, direct tools and a chat playground. Direct tools work without a model key.
 
 ## PostgreSQL development environment
 
@@ -75,6 +91,26 @@ uvicorn app.main:from_environment --factory --host 127.0.0.1 --port 8000
 For PowerShell, set `$env:ACP_DATABASE_URL` instead of export. The password in Compose is a development-only example; never reuse it outside your local machine.
 
 The PostgreSQL server requires the explicit versioned migration before booting. Start with a new empty database; the versioned schema is not a production upgrade from any Phase 1 database. Never run a downgrade against valuable data.
+
+## Policy Studio and local recovery
+
+A workspace administrator can preview a candidate policy against up to 100 recent requests with the agents' **current** grants and credential state; the preview never invokes tools. Publishing creates a versioned policy with optimistic version checking and an audit event. Overrides only tighten the built-in policy; destructive tools stay denied and customer updates cannot bypass human approval. Held requests are rechecked against the current policy version and credential epoch at resolution, so an old authorization cannot silently survive a rotated credential or policy update.
+
+The local bootstrap credential can list saved workspace metadata and recover a chosen workspace's administrator access. Recovery revokes prior local administrator sessions while retaining the workspace, agents, requests, and audit records. OIDC memberships and their sessions are managed independently. This is a deliberate local-root capability, so keep the saved token file private and backed up appropriately.
+
+An agent can query only its own request status. The optional Python SDK (in `sdk/actvern_client.py`) accepts a scoped agent token and a loopback origin. It is framework neutral and never automatically retries side effects:
+
+```python
+import os
+from sdk.actvern_client import ActvernClient
+
+with ActvernClient(os.environ["ACTVERN_AGENT_TOKEN"]) as client:
+    result = client.request("system.time", request_key="example-time-001")
+    print(result["status"], result["result"])
+    print(client.status(result["id"]))
+```
+
+When retrying an uncertain request, retain its original idempotency key rather than generating a new one.
 
 ## Optional real model integration
 
@@ -111,7 +147,7 @@ The UI uses OIDC authorization code + PKCE and removes the provider session data
 python -m unittest discover -s tests -v
 ```
 
-The GitHub workflow runs the same suites using SQLite and PostgreSQL, migration drift checks, and a real browser smoke test. PostgreSQL tests use isolated temporary schemas on an explicitly provisioned test database. Browser tests use a fresh SQLite file and synthetic credentials.
+The GitHub workflow runs the same suites using SQLite and PostgreSQL, migration drift checks, both browser smoke tests, and a Windows-local launcher/persistence test. PostgreSQL tests use isolated temporary schemas on an explicitly provisioned test database. Browser tests use a fresh SQLite file and synthetic credentials.
 
 ## Architecture
 
