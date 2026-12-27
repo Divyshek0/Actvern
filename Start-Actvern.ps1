@@ -2,11 +2,15 @@ param(
     [ValidateRange(1024,65535)][int]$Port = 8000,
     [string]$DataDir = (Join-Path $env:LOCALAPPDATA "Actvern"),
     [switch]$NoBrowser,
-    [switch]$PrepareOnly
+    [switch]$PrepareOnly,
+    [switch]$ShowBootstrap
 )
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 Set-Location $root
+. (Join-Path $root "scripts\LocalCredential.ps1")
+$previousToken = $env:ACP_ADMIN_TOKEN
+$previousDatabase = $env:ACP_DATABASE_URL
 
 # Guard the database and bootstrap token against concurrent launcher instances.
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
@@ -67,14 +71,7 @@ try {
 # Persist one local database and root credential under the user's profile.
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 $DataDir = (Resolve-Path $DataDir).Path
-$tokenPath = Join-Path $DataDir "bootstrap.token"
-if (-not (Test-Path $tokenPath)) {
-    $token = (& $python -c "import secrets; print(secrets.token_urlsafe(32))").Trim()
-    if ($LASTEXITCODE -ne 0 -or $token.Length -lt 32) { throw "Could not generate a local credential." }
-    [IO.File]::WriteAllText($tokenPath,$token,[Text.UTF8Encoding]::new($false))
-}
-$env:ACP_ADMIN_TOKEN = (Get-Content $tokenPath -Raw).Trim()
-if ($env:ACP_ADMIN_TOKEN.Length -lt 32) { throw "Invalid saved bootstrap credential. Preserve the database and investigate; do not overwrite it." }
+$env:ACP_ADMIN_TOKEN = Initialize-ActvernCredential -DataDir $DataDir -Python $python
 $dbPath = Join-Path $DataDir "actvern.sqlite3"
 # Deliberately use local SQLite; do not inherit a shared/remote database URL.
 $env:ACP_DATABASE_URL = "sqlite:///" + $dbPath.Replace("\","/")
@@ -99,8 +96,12 @@ $url = "http://127.0.0.1:$Port"
 Write-Host ""
 Write-Host "Actvern Local: $url"
 Write-Host "Data: $DataDir"
-Write-Host "Bootstrap credential (keep local; paste into your dashboard):"
-Write-Host $env:ACP_ADMIN_TOKEN
+if ($ShowBootstrap) {
+    Write-Host "Bootstrap credential (keep local; paste into your dashboard):"
+    Write-Host $env:ACP_ADMIN_TOKEN
+} else {
+    Write-Host "Retrieve the protected bootstrap credential explicitly in a separate PowerShell using Get-ActvernCredential.ps1 with the same -DataDir."
+}
 Write-Host "Press Ctrl+C to stop. Nothing is exposed outside your device."
 $browserJob = $null
 try {
@@ -119,4 +120,8 @@ try {
 Invoke-Checked $python @("-m", "uvicorn", "app.main:from_environment", "--factory", "--host", "127.0.0.1", "--port", "$Port")
 
 } finally { if ($browserJob) { Stop-Job $browserJob -ErrorAction SilentlyContinue; Remove-Job $browserJob -Force -ErrorAction SilentlyContinue } }
-} finally { $launchLock.Dispose() }
+} finally {
+    $env:ACP_ADMIN_TOKEN = $previousToken
+    $env:ACP_DATABASE_URL = $previousDatabase
+    $launchLock.Dispose()
+}

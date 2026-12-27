@@ -14,3 +14,11 @@ data/
 frontend/.vite/
 
 frontend/.actvern-*.sha256
+
+# Local secrets and sensitive exports, even if a custom data directory is used.
+bootstrap.token
+bootstrap.dpapi
+bootstrap-*.tmp
+actvern.lock
+actvern-audit-evidence*.json
+actvern-visible-audit*.json
