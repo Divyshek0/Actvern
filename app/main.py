@@ -31,6 +31,7 @@ from .model_adapter import ModelAdapter, SYSTEM
 from .local_management import current_policy, policy_identifier, seed_policy, mount_local_management
 from .runtime_controls import seed_runtime, current_runtime, admit, mount_runtime
 from .tool_catalog import catalog
+from .audit_evidence import EvidenceSigner, audit_page
 
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
@@ -160,8 +161,9 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.7.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.8.0-demo", lifespan=lifespan)
     app.state.store = store
+    evidence_signer=EvidenceSigner(admin_token)
     model_slots = BoundedSemaphore(2)
 
     app.add_middleware(RequestGuard, allowed_hosts=allowed_hosts)
@@ -497,19 +499,32 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                      limit:int=Query(default=50,ge=1,le=200)):
         with store.transaction() as con:
             admin=authenticate_admin(con,authorization,current_time())
-            scope=audit_events.c.workspace_id==admin["workspace_id"]
-            if snapshot is None:
-                snapshot=con.execute(select(audit_events.c.seq).where(scope).order_by(audit_events.c.seq.desc()).limit(1)).scalar() or 0
-            filters=[scope,audit_events.c.seq<=snapshot]
-            if before is not None:filters.append(audit_events.c.seq<before)
-            if event is not None:filters.append(audit_events.c.event==event)
-            if request_id is not None:filters.append(audit_events.c.request_id==request_id)
-            if actor is not None:filters.append(audit_events.c.actor==actor)
-            rows=con.execute(select(audit_events).where(*filters).order_by(audit_events.c.seq.desc()).limit(limit+1)).mappings().all()
-            page=rows[:limit]
-            return {"snapshot":snapshot,"next_before":page[-1]["seq"] if len(rows)>limit else None,
-                    "events":[{"seq":r["seq"],"request_id":r["request_id"],"event":r["event"],"actor":r["actor"],
-                                "details":json.loads(r["details"]),"created_at":utc_timestamp(r["created_at"])} for r in page]}
+            return audit_page(con,admin["workspace_id"],utc_timestamp,event=event,request_id=request_id,
+                              actor=actor,before=before,snapshot=snapshot,limit=limit)
+
+    @app.get("/api/audit/evidence/key")
+    def evidence_key(authorization:str|None=Header(default=None)):
+        with store.transaction() as con:
+            authenticate_admin(con,authorization,current_time())
+            return evidence_signer.identity
+
+    @app.get("/api/audit/evidence")
+    def evidence_export(authorization:str|None=Header(default=None),
+                        event:str|None=Query(default=None,min_length=1,max_length=48),
+                        request_id:str|None=Query(default=None,min_length=1,max_length=36),
+                        actor:str|None=Query(default=None,min_length=1,max_length=36),
+                        before:int|None=Query(default=None,ge=1,le=9223372036854775807),
+                        snapshot:int|None=Query(default=None,ge=0,le=9223372036854775807),
+                        limit:int=Query(default=200,ge=1,le=500)):
+        with store.transaction() as con:
+            admin=authenticate_admin(con,authorization,current_time())
+            workspace=admin["workspace_id"]
+            page=audit_page(con,workspace,utc_timestamp,event=event,request_id=request_id,
+                            actor=actor,before=before,snapshot=snapshot,limit=limit)
+            manifest={"workspace_id":workspace,"exported_at":utc_timestamp(current_time()),
+                      "filters":{"event":event,"request_id":request_id,"actor":actor},
+                      "before":before,"limit":limit,"event_count":len(page["events"]),**page}
+            return evidence_signer.sign(manifest)
 
     @app.get("/api/requests")
     def list_requests(authorization: str | None = Header(default=None)):

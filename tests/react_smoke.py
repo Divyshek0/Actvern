@@ -1,5 +1,5 @@
 """Verify the compiled React console against the real local HTTP API."""
-import os,subprocess,sys,tempfile,time,urllib.request
+import os,subprocess,sys,tempfile,time,urllib.request,json
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -77,6 +77,15 @@ def main():
                 page.get_by_text("Audit search loaded.",exact=True).wait_for()
                 assert page.get_by_text("approval.granted",exact=True).count()==1
                 assert page.get_by_text("tool.executed",exact=True).count()==0
+                page.get_by_role("button",name="Show signing fingerprint").click()
+                page.get_by_text("Trusted signing fingerprint (record separately):",exact=False).wait_for()
+                with page.expect_download() as download:
+                    page.get_by_role("button",name="Export signed evidence").click()
+                downloaded=download.value
+                evidence=json.loads(Path(downloaded.path()).read_text(encoding="utf-8"))
+                assert evidence["manifest"]["event_count"]==1
+                assert evidence["manifest"]["events"][0]["event"]=="approval.granted"
+                assert evidence["key"]["fingerprint"]==evidence["manifest"]["key_fingerprint"]
                 scene("08-audit-search")
                 page.get_by_role("button",name="Clear search").click()
                 scene("08-audit")

@@ -106,8 +106,40 @@ jobs:
         shell: pwsh
         run: |
           $data = Join-Path $env:RUNNER_TEMP "actvern-local-test"
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          $legacy = (& python -c "import secrets; print(secrets.token_urlsafe(32))").Trim()
+          [IO.File]::WriteAllText((Join-Path $data "bootstrap.token"),$legacy)
           .\Start-Actvern.ps1 -DataDir $data -PrepareOnly -NoBrowser
-          $first = (Get-Content (Join-Path $data "bootstrap.token") -Raw).Trim()
+          $first = (.\Get-ActvernCredential.ps1 -DataDir $data)
+          if ($first -cne $legacy) { throw "Legacy credential not preserved" }
+          if (Test-Path (Join-Path $data "bootstrap.token")) { throw "Plaintext legacy credential still exists" }
+          $protected = (Get-Content (Join-Path $data "bootstrap.dpapi") -Raw).Trim()
+          if (-not $protected -or $protected.Contains($first)) { throw "Credential not protected" }
+          . .\scripts\LocalCredential.ps1
+          $newData = Join-Path $env:RUNNER_TEMP "actvern-new-credential-test"
+          New-Item -ItemType Directory -Path $newData -Force | Out-Null
+          $fresh = Initialize-ActvernCredential $newData (Get-Command python).Source
+          if (($fresh -ceq $first) -or ($fresh -cne (.\Get-ActvernCredential.ps1 -DataDir $newData))) { throw "New protected credential invalid" }
+          $badData = Join-Path $env:RUNNER_TEMP "actvern-bad-credential-test"
+          New-Item -ItemType Directory -Path $badData -Force | Out-Null
+          [IO.File]::WriteAllText((Join-Path $badData "bootstrap.dpapi"),"corrupt-ciphertext")
+          $failed = $false
+          try { $null = Initialize-ActvernCredential $badData (Get-Command python).Source } catch { $failed = $true }
+          if (-not $failed -or (Get-Content (Join-Path $badData "bootstrap.dpapi") -Raw) -cne "corrupt-ciphertext") { throw "Corrupt credential was overwritten" }
+
+          $conflictData = Join-Path $env:RUNNER_TEMP "actvern-conflict-credential-test"
+          New-Item -ItemType Directory -Path $conflictData -Force | Out-Null
+          Copy-Item (Join-Path $data "bootstrap.dpapi") (Join-Path $conflictData "bootstrap.dpapi")
+          [IO.File]::WriteAllText((Join-Path $conflictData "bootstrap.token"),$fresh)
+          $failed = $false
+          try { $null = Initialize-ActvernCredential $conflictData (Get-Command python).Source } catch { $failed = $true }
+          if (-not $failed -or (Get-Content (Join-Path $conflictData "bootstrap.token") -Raw) -cne $fresh) { throw "Conflicting legacy credential was lost" }
+          $missingData = Join-Path $env:RUNNER_TEMP "actvern-missing-credential-test"
+          New-Item -ItemType Directory -Path $missingData -Force | Out-Null
+          [IO.File]::WriteAllText((Join-Path $missingData "actvern.sqlite3"),"placeholder")
+          $failed = $false
+          try { $null = Initialize-ActvernCredential $missingData (Get-Command python).Source } catch { $failed = $true }
+          if (-not $failed -or (Test-Path (Join-Path $missingData "bootstrap.dpapi"))) { throw "Missing credential was silently regenerated" }
           $held = [IO.File]::Open((Join-Path $data "actvern.lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
           try {
             $blocked = $false
@@ -118,8 +150,10 @@ jobs:
           } finally { $held.Dispose() }
 
           .\Start-Actvern.ps1 -DataDir $data -PrepareOnly -NoBrowser
-          $second = (Get-Content (Join-Path $data "bootstrap.token") -Raw).Trim()
+          $second = (.\Get-ActvernCredential.ps1 -DataDir $data)
           if ($first -ne $second) { throw "Bootstrap credential changed unexpectedly" }
+          $env:ACP_ADMIN_TOKEN = $first
+          $env:ACP_DATABASE_URL = "sqlite:///" + (Join-Path $data "actvern.sqlite3").Replace("\","/")
           & .\.venv\Scripts\python.exe tests/windows_local_smoke.py
           if ($LASTEXITCODE -ne 0) { throw "Windows local smoke failed" }
 

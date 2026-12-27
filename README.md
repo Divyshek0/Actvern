@@ -25,7 +25,7 @@ Install Python 3.12+ and Node.js 22.12+ first, clone/download the repository, an
 .\Start-Actvern.ps1
 ```
 
-The launcher creates a virtual environment, installs dependencies, builds the React dashboard, migrates the local SQLite database, and starts Actvern at `http://127.0.0.1:8000`. It stores persistent data and a randomly generated bootstrap credential under `%LOCALAPPDATA%\Actvern`. The terminal displays that local credential; paste it into the dashboard to create a workspace or recover access to a previously saved one. Do not share or commit the credential. Ctrl+C stops the local server.
+The launcher creates a virtual environment, installs dependencies, builds the React dashboard, migrates the local SQLite database, and starts Actvern at `http://127.0.0.1:8000`. It stores persistent data and a randomly generated bootstrap credential under `%LOCALAPPDATA%\Actvern`. The bootstrap credential is encrypted using Windows DPAPI for your current user. Retrieve it explicitly with `.\Get-ActvernCredential.ps1` (from the checkout) or start with `-ShowBootstrap`; paste it into the dashboard only when needed. Do not share or commit the credential. Ctrl+C stops the local server.
 
 The launcher makes an integrity-checked local SQLite backup before a detected schema-version change; backups stay under the local data directory and never include the bootstrap credential file. A manual backup is available with `python scripts/backup_local.py --source <database> --destination <new-backup-file>`. No existing backup is overwritten. Preserve your bootstrap credential separately.
 
@@ -306,3 +306,57 @@ It may incur provider charges; it never automatically retries. The automated
 suite uses synthetic credentials and mock provider responses, not a paid live
 model or real external OIDC service. Configure an actual identity provider
 using the existing README identity instructions to verify real sign-in.
+
+
+### Phase 8: protected local bootstrap and signed audit evidence
+
+The Windows launcher stores its bootstrap token in `bootstrap.dpapi` using
+Windows PowerShell SecureString's current-user DPAPI protection. It no longer
+prints the credential on normal startup or leaves its plaintext file on disk.
+Existing `bootstrap.token` files are migrated without rotating the token:
+encrypt to a new file, decrypt and verify it, then remove the matching legacy
+plaintext file. A corrupt or conflicting credential stops startup without
+overwriting saved files. An existing database with no credential also stops
+rather than silently creating a new root. The launcher restores its previous
+credential environment variable when it exits.
+
+To reveal your credential intentionally in a separate private PowerShell:
+
+```powershell
+.\Get-ActvernCredential.ps1
+# For a non-default data directory, pass the same -DataDir used at launch.
+```
+
+DPAPI protects data at rest against other Windows accounts; processes running
+as your unlocked Windows user may still decrypt it, and the backend holds the
+credential in memory. File deletion is not secure erasure of old disk copies.
+Keep a private recovery copy of the bootstrap credential separately (for
+example in your password manager), not in GitHub, an audit export, or logs.
+The encrypted token file is tied to the Windows account and may be unusable
+on a different machine or after account recovery.
+
+The Audit page now provides **Export signed evidence**. Actvern signs up to
+500 matching workspace events and a manifest (workspace ID, filters, sequence
+cutoff, export time, count, continuation cursor) using Ed25519. The stable
+installation signing key is domain-separated from the bootstrap credential.
+The signature is over Actvern v1 canonical JSON (UTF-8, sorted keys, compact
+separators, finite numbers); the public key fingerprint is SHA-256. Audit
+exports do not expose the private key or bootstrap credential. Before sharing
+a bundle, record the signing fingerprint independently from **Show signing
+fingerprint** on your trusted dashboard. Verify offline:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.verify_evidence .\actvern-audit-evidence.json --expected-fingerprint <trusted-64-hex-fingerprint>
+```
+
+The verifier rejects modifications and different signing identities. A partial
+bundle contains a continuation cursor; it is not the complete audit history.
+This authenticates the exported evidence and detects changes after export;
+it does not prove that the database was never modified before signing, certify
+timestamps, or make the local root trusted by an external authority. An operator
+with the bootstrap secret can sign new evidence. Rotating/replacing the
+bootstrap secret changes the signing identity; keep the previously trusted
+public fingerprint with older evidence.
+
+Design references: [Microsoft DPAPI](https://learn.microsoft.com/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+and [OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html).
