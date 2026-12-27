@@ -2,13 +2,15 @@
 import asyncio
 import os
 import socket
-import subprocess
+import threading
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 import httpx
+import uvicorn
+from app.main import create_app
 
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -24,9 +26,13 @@ class MCPBridgeTests(unittest.TestCase):
                 sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
             url=f"http://127.0.0.1:{port}"
             boot="test-stdio-bootstrap-credential-32"
-            env={k:v for k,v in os.environ.items() if not k.startswith(("ACTVERN_MODEL_","ACTVERN_OIDC_","ACP_"))}
-            env.update(ACP_DB=str(Path(tmp)/"db.sqlite3"),ACP_ADMIN_TOKEN=boot)
-            server=subprocess.Popen([sys.executable,"-m","uvicorn","app.main:from_environment","--factory","--host","127.0.0.1","--port",str(port)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            # Explicit graceful ASGI shutdown closes the SQLite pool before
+            # Windows temp-directory deletion. The MCP client still launches the
+            # real bridge subprocess and exercises an actual loopback server.
+            app=create_app(str(Path(tmp)/"db.sqlite3"),boot,allowed_hosts=("127.0.0.1",))
+            server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,log_level="warning"))
+            thread=threading.Thread(target=server.run,daemon=True)
+            thread.start()
             try:
                 with httpx.Client(base_url=url,trust_env=False,timeout=5) as api:
                     for _ in range(100):
@@ -68,5 +74,6 @@ class MCPBridgeTests(unittest.TestCase):
                                 self.assertTrue((await session.call_tool("action_status",{"request_id":req})).isError)
                     asyncio.run(asyncio.wait_for(exercise(),timeout=45))
             finally:
-                server.terminate()
-                server.wait(timeout=10)
+                server.should_exit=True
+                thread.join(timeout=10)
+                self.assertFalse(thread.is_alive(),"ASGI server did not shut down")
