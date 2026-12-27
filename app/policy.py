@@ -6,12 +6,12 @@ class Decision(StrEnum):
     APPROVAL = "approval_required"
     DENY = "deny"
 
-POLICY_VERSION = "demo-v1"
+POLICY_VERSION = "demo-v2"
 
 def evaluate(action: str, granted: set[str]) -> Decision:
     if action not in granted:
         return Decision.DENY
-    if action == "customer.read":
+    if action in {"customer.read", "system.time", "math.calculate"}:
         return Decision.ALLOW
     if action == "customer.update":
         return Decision.APPROVAL

@@ -36,7 +36,7 @@ def main():
                         page.wait_for_timeout(1600)
                 errors=[]
                 page.on("pageerror",lambda error:errors.append(str(error)))
-                page.goto("http://127.0.0.1:8765/")
+                page.goto("http://127.0.0.1:8765/demo")
                 page.locator("#admin").fill(token)
                 page.get_by_role("button",name="Create workspace & agent").click()
                 page.get_by_role("button",name="Read record").click()

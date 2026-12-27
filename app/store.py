@@ -13,6 +13,14 @@ workspaces = Table(
     Column("id", String(36), primary_key=True), Column("name", String(80), nullable=False),
     Column("created_at", BigInteger, nullable=False),
 )
+oidc_memberships = Table(
+    "oidc_memberships", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=False, index=True),
+    Column("issuer", String(500), nullable=False), Column("subject", String(255), nullable=False),
+    Column("active", Boolean, nullable=False),
+    UniqueConstraint("workspace_id", "issuer", "subject", name="uq_oidc_workspace_identity"),
+)
 administrators = Table(
     "administrators", metadata,
     Column("id", String(36), primary_key=True),
@@ -20,6 +28,7 @@ administrators = Table(
     Column("token_hash", String(64), unique=True, nullable=False),
     Column("expires_at", BigInteger, nullable=False),
     Column("active", Boolean, nullable=False),
+    Column("oidc_membership_id", String(36), ForeignKey("oidc_memberships.id",name="fk_admin_oidc_membership"), nullable=True),
 )
 agents = Table(
     "agents", metadata,
@@ -44,7 +53,8 @@ requests = Table(
     Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=False),
     Column("agent_id", String(36), nullable=False),
     Column("request_key", String(100), nullable=False),
-    Column("action", String(32), nullable=False), Column("customer_id", String(36), nullable=False),
+    Column("action", String(32), nullable=False), Column("customer_id", String(36), nullable=True),
+    Column("tool_args", Text),
     Column("next_status", String(16)),
     Column("status", String(24), nullable=False), Column("decision", String(24), nullable=False),
     Column("policy_version", String(40), nullable=False),
@@ -93,6 +103,9 @@ class Store:
         if schema.has_table("agents") and "workspace_id" not in {c["name"] for c in schema.get_columns("agents")}:
             self.engine.dispose()
             raise RuntimeError("Legacy v1 demo database detected; use a new v2 database. No existing data was changed.")
+        if initialize and schema.has_table("requests") and "tool_args" not in {c["name"] for c in schema.get_columns("requests")}:
+            self.engine.dispose()
+            raise RuntimeError("Older demo schema detected. Use a fresh v3 SQLite file or apply the documented migration on PostgreSQL.")
         if initialize:
             metadata.create_all(self.engine)
 

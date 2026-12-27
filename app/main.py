@@ -4,6 +4,9 @@ import hashlib
 import json
 import os
 import secrets
+import math
+import jwt
+import httpx
 import time
 import uuid
 from datetime import datetime, timezone
@@ -12,11 +15,15 @@ from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, model_validator, FiniteFloat, ValidationError
 from sqlalchemy import select, insert, update, and_, inspect, text
 
 from .policy import Decision, POLICY_VERSION, evaluate
-from .store import Store, workspaces, administrators, agents, customers, requests, audit_events
+from .store import Store, workspaces, administrators, agents, customers, requests, audit_events, oidc_memberships
+
+from .identity import OIDCConfig, OIDCVerifier
+from .model_adapter import ModelAdapter, SYSTEM
 
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
@@ -39,21 +46,48 @@ class WorkspaceCreate(BaseModel):
 class AgentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=80)
-    grants: list[Literal["customer.read", "customer.update", "customer.delete"]] = Field(max_length=3)
+    grants: list[Literal["customer.read", "customer.update", "customer.delete", "system.time", "math.calculate"]] = Field(max_length=5)
     ttl_seconds: int = Field(default=3600, ge=60, le=86400)
 
-class Action(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    request_key: str = Field(min_length=8, max_length=100)
-    action: Literal["customer.read", "customer.update", "customer.delete"]
-    customer_id: Literal["demo-001"]
-    next_status: Literal["active", "inactive"] | None = None
-
+class Arithmetic(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    operation: Literal["add","subtract","multiply","divide"]
+    left: FiniteFloat=Field(ge=-1e9,le=1e9)
+    right: FiniteFloat=Field(ge=-1e9,le=1e9)
     @model_validator(mode="after")
-    def validate_status(self):
-        if (self.action == "customer.update") != (self.next_status is not None):
-            raise ValueError("next_status is required only for customer.update")
+    def valid_division(self):
+        if self.operation=="divide" and self.right==0:
+            raise ValueError("Division by zero")
         return self
+
+class Action(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    request_key: str=Field(min_length=8,max_length=100)
+    action: Literal["customer.read","customer.update","customer.delete","system.time","math.calculate"]
+    customer_id: Literal["demo-001"] | None=None
+    next_status: Literal["active","inactive"] | None=None
+    tool_args: Arithmetic | None=None
+    @model_validator(mode="after")
+    def validate_args(self):
+        if self.action.startswith("customer.") != (self.customer_id is not None):
+            raise ValueError("Customer actions require the synthetic customer ID")
+        if (self.action=="customer.update") != (self.next_status is not None):
+            raise ValueError("next_status is required only for customer.update")
+        if (self.action=="math.calculate") != (self.tool_args is not None):
+            raise ValueError("Calculator arguments are required only for math.calculate")
+        return self
+
+class ChatInput(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    prompt: str=Field(min_length=1,max_length=3000)
+
+class IdentityBinding(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    subject: str=Field(min_length=1,max_length=255)
+
+class IdentityExchange(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    workspace_id: str=Field(min_length=36,max_length=36)
 
 class Resolution(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -68,6 +102,7 @@ def render(row):
     data.pop("request_key", None)
     if data["result"]:
         data["result"] = json.loads(data["result"])
+    if data.get("tool_args"): data["tool_args"]=json.loads(data["tool_args"])
     for key in ("created_at", "approval_expires_at"):
         data[key] = utc_timestamp(data[key])
     return data
@@ -76,19 +111,26 @@ def scoped_request(workspace_id, request_id):
     return and_(requests.c.workspace_id == workspace_id, requests.c.id == request_id)
 
 def execute_mock(con, row, at):
-    """Calls are local synthetic operations, never arbitrary external tools."""
-    scope = and_(customers.c.workspace_id == row["workspace_id"], customers.c.id == row["customer_id"])
-    if row["action"] == "customer.update":
-        con.execute(update(customers).where(scope).values(status=row["next_status"]))
-    elif row["action"] != "customer.read":
+    """Only fixed, audited tools are executable; customer data remains synthetic."""
+    scope=and_(customers.c.workspace_id==row["workspace_id"],customers.c.id==row["customer_id"])
+    if row["action"] in {"customer.update","customer.read"}:
+        if row["action"]=="customer.update":
+            con.execute(update(customers).where(scope).values(status=row["next_status"]))
+        record=dict(con.execute(select(customers.c.id,customers.c.name,customers.c.status).where(scope)).mappings().one())
+    elif row["action"]=="system.time":
+        record={"utc":utc_timestamp(at)}
+    elif row["action"]=="math.calculate":
+        v=Arithmetic.model_validate_json(row["tool_args"])
+        result={"add":lambda:v.left+v.right,"subtract":lambda:v.left-v.right,
+                "multiply":lambda:v.left*v.right,"divide":lambda:v.left/v.right}[v.operation]()
+        record={"result":result} if math.isfinite(result) else {"error":"Result outside finite range"}
+    else:
         raise RuntimeError("No executable destructive tool exists")
-    record = con.execute(select(customers.c.id, customers.c.name, customers.c.status).where(scope)).mappings().one()
-    con.execute(update(requests).where(scoped_request(row["workspace_id"], row["id"]))
-                .values(status="executed", result=json.dumps(dict(record))))
-    audit(con, row["workspace_id"], row["id"], "tool.executed", row["agent_id"],
-          {"action":row["action"]}, at)
+    con.execute(update(requests).where(scoped_request(row["workspace_id"],row["id"])).values(status="executed",result=json.dumps(record)))
+    audit(con,row["workspace_id"],row["id"],"tool.executed",row["agent_id"],{"action":row["action"]},at)
 
-def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True):
+
+def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True, model_adapter=None, oidc_verifier=None):
     if len(admin_token) < 32:
         raise ValueError("Use a random bootstrap token of at least 32 characters")
     store = Store(path, initialize=initialize)
@@ -98,7 +140,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
             raise RuntimeError("Database not initialized; run the documented Alembic upgrade")
         with store.engine.connect() as connection:
             revision=connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        if revision!="0001_workspace":
+        if revision!="0002_agent_console":
             store.close()
             raise RuntimeError("Database schema version mismatch; run the documented Alembic upgrade")
 
@@ -106,8 +148,9 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
     async def lifespan(_):
         yield
         store.close()
+        if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.2.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.3.0-demo", lifespan=lifespan)
     app.state.store = store
 
     @app.middleware("http")
@@ -131,7 +174,11 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
     def authenticate_admin(con, raw, at):
         row = con.execute(select(administrators).where(administrators.c.token_hash == token_hash(bearer(raw)))
                           .with_for_update()).mappings().first()
-        return reject_expired(row, current_time(), "Workspace administrator credential invalid or expired")
+        row=reject_expired(row,current_time(),"Workspace administrator credential invalid or expired")
+        if row["oidc_membership_id"]:
+            member=con.execute(select(oidc_memberships).where(and_(oidc_memberships.c.id==row["oidc_membership_id"],oidc_memberships.c.workspace_id==row["workspace_id"]))).mappings().first()
+            if not member or not member["active"]: raise HTTPException(401,"Identity membership revoked")
+        return row
 
     def authenticate_agent(con, raw, at):
         row = con.execute(select(agents).where(agents.c.token_hash == token_hash(bearer(raw)))
@@ -142,9 +189,66 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
     def health():
         return {"status":"ok","mode":"synthetic-demo","storage":store.engine.dialect.name}
 
-    @app.get("/", include_in_schema=False)
+    web=Path(__file__).resolve().parent.parent/"frontend"/"dist"
+    if (web/"assets").is_dir():
+        app.mount("/assets",StaticFiles(directory=web/"assets"),name="assets")
+
+    @app.get("/",include_in_schema=False)
+    @app.get("/oidc/callback",include_in_schema=False)
     def index():
-        return FileResponse(Path(__file__).with_name("index.html"))
+        return FileResponse(web/"index.html" if (web/"index.html").is_file() else Path(__file__).with_name("index.html"))
+
+    @app.get("/demo",include_in_schema=False)
+    def legacy_demo(): return FileResponse(Path(__file__).with_name("index.html"))
+
+    @app.get("/api/config")
+    def config():
+        c=oidc_verifier.config if oidc_verifier else None
+        return {"model_enabled":model_adapter is not None,
+                "oidc":{"issuer":c.issuer,"client_id":c.client_id,"audience":c.audience,"scope":c.scope} if c else None}
+
+    @app.post("/api/workspaces/{workspace_id}/identities",status_code=201)
+    def bind_identity(workspace_id:str,payload:IdentityBinding,authorization:str|None=Header(default=None)):
+        authenticate_bootstrap(authorization)
+        if not oidc_verifier:raise HTTPException(503,"OIDC not configured")
+        identifier=uuid4()
+        with store.transaction() as con:
+            if not con.execute(select(workspaces.c.id).where(workspaces.c.id==workspace_id).with_for_update()).first():raise HTTPException(404,"Workspace not found")
+            existing=con.execute(select(oidc_memberships).where(and_(oidc_memberships.c.workspace_id==workspace_id,oidc_memberships.c.issuer==oidc_verifier.config.issuer,oidc_memberships.c.subject==payload.subject))).mappings().first()
+            if existing:
+                con.execute(update(oidc_memberships).where(oidc_memberships.c.id==existing["id"]).values(active=True));identifier=existing["id"]
+            else:
+                con.execute(insert(oidc_memberships).values(id=identifier,workspace_id=workspace_id,issuer=oidc_verifier.config.issuer,subject=payload.subject,active=True))
+            audit(con,workspace_id,None,"identity.bound","bootstrap",{"membership_id":identifier},current_time())
+        return {"id":identifier,"workspace_id":workspace_id}
+
+    @app.post("/api/workspaces/{workspace_id}/identities/{membership_id}/revoke")
+    def revoke_identity(workspace_id:str,membership_id:str,authorization:str|None=Header(default=None)):
+        authenticate_bootstrap(authorization)
+        with store.transaction() as con:
+            result=con.execute(update(oidc_memberships).where(and_(oidc_memberships.c.workspace_id==workspace_id,oidc_memberships.c.id==membership_id)).values(active=False))
+            if not result.rowcount:raise HTTPException(404,"Membership not found")
+            # Old sessions cannot reactivate if the identity is subsequently re-bound.
+            con.execute(update(administrators).where(and_(administrators.c.workspace_id==workspace_id,administrators.c.oidc_membership_id==membership_id)).values(active=False))
+            audit(con,workspace_id,None,"identity.revoked","bootstrap",{"membership_id":membership_id},current_time())
+        return {"status":"revoked"}
+
+    @app.post("/api/oidc/exchange")
+    def exchange_identity(payload:IdentityExchange,authorization:str|None=Header(default=None)):
+        if not oidc_verifier:raise HTTPException(503,"OIDC not configured")
+        try:claims=oidc_verifier.verify(bearer(authorization))
+        except (jwt.PyJWTError,ValueError,KeyError):raise HTTPException(401,"Invalid OIDC access token")
+        at=current_time();expires=min(int(claims["exp"]),at+3600)
+        if expires<=at:raise HTTPException(401,"Expired OIDC access token")
+        token=secrets.token_urlsafe(32)
+        with store.transaction() as con:
+            member=con.execute(select(oidc_memberships).where(and_(oidc_memberships.c.workspace_id==payload.workspace_id,oidc_memberships.c.issuer==oidc_verifier.config.issuer,oidc_memberships.c.subject==claims["sub"],oidc_memberships.c.active.is_(True))).with_for_update()).mappings().first()
+            if not member:raise HTTPException(403,"No active membership in workspace")
+            admin_id=uuid4()
+            con.execute(insert(administrators).values(id=admin_id,workspace_id=payload.workspace_id,token_hash=token_hash(token),expires_at=expires,active=True,oidc_membership_id=member["id"]))
+            audit(con,payload.workspace_id,None,"identity.session_issued",admin_id,{"membership_id":member["id"]},at)
+        return {"admin_token":token,"workspace_id":payload.workspace_id,"admin_expires_at":utc_timestamp(expires)}
+
 
     @app.post("/api/workspaces", status_code=201)
     def create_workspace(payload: WorkspaceCreate, authorization: str | None = Header(default=None)):
@@ -182,6 +286,13 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
         return {"id":agent_id,"workspace_id":workspace_id,"name":payload.name,"token":token,
                 "grants":payload.grants,"expires_at":utc_timestamp(expires)}
 
+    @app.get("/api/agents")
+    def list_agents(authorization:str|None=Header(default=None)):
+        with store.transaction() as con:
+            admin=authenticate_admin(con,authorization,current_time())
+            rows=con.execute(select(agents.c.id,agents.c.name,agents.c.grants,agents.c.expires_at,agents.c.active).where(agents.c.workspace_id==admin["workspace_id"])).mappings().all()
+            return [{"id":r["id"],"name":r["name"],"grants":json.loads(r["grants"]),"expires_at":utc_timestamp(r["expires_at"]),"active":r["active"] and r["expires_at"]>current_time()} for r in rows]
+
     @app.post("/api/agents/{agent_id}/revoke")
     def revoke(agent_id: str, authorization: str | None = Header(default=None)):
         with store.transaction() as con:
@@ -204,8 +315,9 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
             previous=con.execute(select(requests).where(and_(
                 requests.c.workspace_id==workspace_id,requests.c.agent_id==agent["id"],
                 requests.c.request_key==payload.request_key))).mappings().first()
+            args=json.dumps(payload.tool_args.model_dump(),sort_keys=True) if payload.tool_args else None
             if previous:
-                if (previous["action"],previous["customer_id"],previous["next_status"])!=(payload.action,payload.customer_id,payload.next_status):
+                if (previous["action"],previous["customer_id"],previous["next_status"],previous["tool_args"])!=(payload.action,payload.customer_id,payload.next_status,args):
                     raise HTTPException(409,"Idempotency key already used for another action")
                 return render(previous)
             decision=evaluate(payload.action,set(json.loads(agent["grants"])))
@@ -214,7 +326,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
             approval_expires_at=at+300 if decision==Decision.APPROVAL else None
             con.execute(insert(requests).values(id=req_id,workspace_id=workspace_id,agent_id=agent["id"],
                         request_key=payload.request_key,action=payload.action,customer_id=payload.customer_id,
-                        next_status=payload.next_status,status=status,decision=decision,policy_version=POLICY_VERSION,
+                        next_status=payload.next_status,tool_args=args,status=status,decision=decision,policy_version=POLICY_VERSION,
                         created_at=at,approval_expires_at=approval_expires_at))
             audit(con,workspace_id,req_id,"policy.evaluated",agent["id"],
                   {"decision":decision,"action":payload.action,"policy_version":POLICY_VERSION},at)
@@ -222,6 +334,45 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
             if decision==Decision.ALLOW:
                 execute_mock(con,row,at)
             return render(con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one())
+
+    @app.post("/api/chat")
+    def chat(payload:ChatInput, authorization:str|None=Header(default=None)):
+        with store.transaction() as con:
+            authenticate_agent(con,authorization,current_time())
+        if not model_adapter:raise HTTPException(503,"Model integration is not configured")
+        messages=[{"role":"system","content":SYSTEM},{"role":"user","content":payload.prompt}]
+        try:
+            message=model_adapter.complete(messages,True)
+            calls=message.get("tool_calls") or []
+            if not isinstance(calls,list) or len(calls)>5:raise ValueError("Too many tool calls")
+            if not calls:return {"reply":str(message.get("content") or ""),"actions":[]}
+            messages.append({"role":"assistant","content":message.get("content"),"tool_calls":calls})
+            actions=[]
+            names={"customer_read":"customer.read","customer_update":"customer.update","customer_delete":"customer.delete","system_time":"system.time","math_calculate":"math.calculate"}
+            for call in calls:
+                function=call["function"];name=function["name"]
+                try:
+                    action=names[name];args=json.loads(function["arguments"])
+                    if not isinstance(args,dict):raise ValueError("Tool args must be an object")
+                    action_data={"request_key":uuid4(),"action":action}
+                    if action.startswith("customer."):action_data["customer_id"]="demo-001"
+                    if action=="customer.update":
+                        if set(args)!={"next_status"}:raise ValueError("Invalid update arguments")
+                        action_data["next_status"]=args["next_status"]
+                    elif action=="math.calculate":action_data["tool_args"]=args
+                    elif args:raise ValueError("Unexpected arguments")
+                    result=request_action(Action.model_validate(action_data),authorization)
+                    safe={"id":result["id"],"action":result["action"],"status":result["status"],"decision":result["decision"],"result":result["result"]}
+                    actions.append(safe)
+                except (ValueError,KeyError,ValidationError,HTTPException):
+                    safe={"status":"denied","reason":"Invalid or unauthorized tool request"}
+                    actions.append(safe)
+                messages.append({"role":"tool","tool_call_id":call["id"],"content":json.dumps(safe)})
+            final=model_adapter.complete(messages,False)
+            return {"reply":str(final.get("content") or ""),"actions":actions}
+        except (httpx.HTTPError,ValueError,TypeError,KeyError,IndexError):
+            # Keep any already-recorded decisions visible; do not retry tool actions.
+            raise HTTPException(502,"Model request failed; review the audit trail before retrying")
 
     @app.post("/api/approvals/{request_id}")
     def resolve(request_id:str,payload:Resolution,authorization:str|None=Header(default=None)):
@@ -269,5 +420,6 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True)
     return app
 
 def from_environment():
-    database=os.environ.get("ACP_DATABASE_URL",os.environ.get("ACP_DB","data/demo-v2.sqlite3"))
-    return create_app(database,os.environ["ACP_ADMIN_TOKEN"],initialize=not database.startswith("postgresql"))
+    database=os.environ.get("ACP_DATABASE_URL",os.environ.get("ACP_DB","data/demo-v3.sqlite3"))
+    config=OIDCConfig.from_environment()
+    return create_app(database,os.environ["ACP_ADMIN_TOKEN"],initialize=not database.startswith("postgresql"),model_adapter=ModelAdapter.from_environment(),oidc_verifier=OIDCVerifier(config) if config else None)
