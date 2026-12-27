@@ -1,47 +1,115 @@
-"""Small transactional local store. SQLite is the demo adapter, not production storage."""
-import sqlite3
+"""Portable SQLAlchemy Core storage for the isolated workspace demo."""
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS agents (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
-  grants TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE IF NOT EXISTS customers (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS requests (
-  id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
-  request_key TEXT NOT NULL, action TEXT NOT NULL, customer_id TEXT NOT NULL,
-  next_status TEXT, status TEXT NOT NULL, decision TEXT NOT NULL, policy_version TEXT NOT NULL,
-  result TEXT, created_at TEXT NOT NULL, UNIQUE(agent_id, request_key)
-);
-CREATE TABLE IF NOT EXISTS audit (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL,
-  event TEXT NOT NULL, actor TEXT NOT NULL, details TEXT NOT NULL, created_at TEXT NOT NULL
-);
-"""
+from sqlalchemy import (
+    BigInteger, Boolean, Column, ForeignKey, ForeignKeyConstraint, Index,
+    Integer, MetaData, String, Table, Text, UniqueConstraint, create_engine, event, inspect
+)
+
+metadata = MetaData()
+workspaces = Table(
+    "workspaces", metadata,
+    Column("id", String(36), primary_key=True), Column("name", String(80), nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+)
+administrators = Table(
+    "administrators", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=False, index=True),
+    Column("token_hash", String(64), unique=True, nullable=False),
+    Column("expires_at", BigInteger, nullable=False),
+    Column("active", Boolean, nullable=False),
+)
+agents = Table(
+    "agents", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=False, index=True),
+    Column("name", String(80), nullable=False),
+    Column("token_hash", String(64), unique=True, nullable=False),
+    Column("grants", Text, nullable=False),
+    Column("expires_at", BigInteger, nullable=False),
+    Column("active", Boolean, nullable=False),
+    UniqueConstraint("workspace_id", "id", name="uq_agent_workspace_id"),
+)
+customers = Table(
+    "customers", metadata,
+    Column("workspace_id", String(36), ForeignKey("workspaces.id"), primary_key=True),
+    Column("id", String(36), primary_key=True),
+    Column("name", String(120), nullable=False), Column("status", String(16), nullable=False),
+)
+requests = Table(
+    "requests", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=False),
+    Column("agent_id", String(36), nullable=False),
+    Column("request_key", String(100), nullable=False),
+    Column("action", String(32), nullable=False), Column("customer_id", String(36), nullable=False),
+    Column("next_status", String(16)),
+    Column("status", String(24), nullable=False), Column("decision", String(24), nullable=False),
+    Column("policy_version", String(40), nullable=False),
+    Column("result", Text), Column("created_at", BigInteger, nullable=False),
+    Column("approval_expires_at", BigInteger),
+    ForeignKeyConstraint(["workspace_id", "agent_id"], ["agents.workspace_id", "agents.id"], name="fk_request_scoped_agent"),
+    ForeignKeyConstraint(["workspace_id", "customer_id"], ["customers.workspace_id", "customers.id"], name="fk_request_scoped_customer"),
+    UniqueConstraint("workspace_id", "agent_id", "request_key", name="uq_scoped_request_key"),
+    UniqueConstraint("workspace_id", "id", name="uq_request_workspace_id"),
+    Index("ix_request_workspace_created", "workspace_id", "created_at"),
+)
+audit_events = Table(
+    "audit_events", metadata,
+    Column("seq", Integer, primary_key=True, autoincrement=True),
+    Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=False),
+    Column("request_id", String(36)), Column("event", String(48), nullable=False),
+    Column("actor", String(36), nullable=False), Column("details", Text, nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+    ForeignKeyConstraint(["workspace_id","request_id"],["requests.workspace_id","requests.id"],name="fk_audit_scoped_request"),
+    Index("ix_audit_workspace_seq", "workspace_id", "seq"),
+)
+
+def database_url(value: str) -> str:
+    if "://" in value:
+        if value.startswith("postgresql://"):
+            return value.replace("postgresql://", "postgresql+psycopg://", 1)
+        return value
+    path = Path(value).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return "sqlite:///" + str(path)
+
+def make_engine(value):
+    url = database_url(str(value))
+    engine = create_engine(url, pool_pre_ping=True,
+                           connect_args={"timeout": 10} if url.startswith("sqlite:") else {})
+    if engine.dialect.name == "sqlite":
+        @event.listens_for(engine, "connect")
+        def enforce_foreign_keys(dbapi_connection, _):
+            dbapi_connection.execute("PRAGMA foreign_keys=ON")
+    return engine
+
 class Store:
-    def __init__(self, path: str):
-        self.path = path
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        with self.transaction() as con:
-            con.executescript(SCHEMA)
-            con.execute("INSERT OR IGNORE INTO customers VALUES (?, ?, ?)",
-                        ("demo-001", "Example Customer", "active"))
+    def __init__(self, path, initialize=True):
+        self.engine = make_engine(path)
+        schema=inspect(self.engine)
+        if schema.has_table("agents") and "workspace_id" not in {c["name"] for c in schema.get_columns("agents")}:
+            self.engine.dispose()
+            raise RuntimeError("Legacy v1 demo database detected; use a new v2 database. No existing data was changed.")
+        if initialize:
+            metadata.create_all(self.engine)
 
     @contextmanager
     def transaction(self):
-        con = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA foreign_keys=ON")
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            yield con
-            con.commit()
-        except BaseException:
-            con.rollback()
-            raise
-        finally:
-            con.close()
+        # SQLite deliberately serializes writes/decisions; PostgreSQL uses row locks.
+        with self.engine.connect() as con:
+            if self.engine.dialect.name == "sqlite":
+                con.exec_driver_sql("BEGIN IMMEDIATE")
+            else:
+                con.begin()
+            try:
+                yield con
+                con.commit()
+            except BaseException:
+                con.rollback()
+                raise
+
+    def close(self):
+        self.engine.dispose()

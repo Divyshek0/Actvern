@@ -27,10 +27,10 @@ pre{overflow:auto;background:#0e141c;padding:13px;border-radius:8px;min-height:1
 <p class="intro">Requests are evaluated by a server-side policy; an update requires approval, and destructive actions never execute.</p>
 <div class="grid">
 <section class="panel">
-<h2>1. Connect administrator</h2><p class="muted">Enter the local demo token. Credentials are kept in this tab's memory only.</p>
-<label for="admin">Administrator token</label><input id="admin" type="password" autocomplete="off" placeholder="Your local ACP_ADMIN_TOKEN">
-<div class="row"><button id="connect">Connect &amp; register demo agent</button><button id="refresh">Refresh</button></div>
-<p id="agentStatus" class="muted" style="margin-top:12px">No agent registered.</p>
+<h2>1. Create a demo workspace</h2><p class="muted">Enter the local bootstrap token. A new isolated workspace and short-lived administrator token will be created; credentials remain in this tab.</p>
+<label for="admin">Bootstrap token</label><input id="admin" type="password" autocomplete="off" placeholder="Your local ACP_ADMIN_TOKEN">
+<div class="row"><button id="connect">Create workspace &amp; agent</button><button id="refresh">Refresh</button></div>
+<p id="agentStatus" class="muted" style="margin-top:12px">No workspace or agent registered.</p>
 </section>
 <section class="panel">
 <h2>2. Simulate a tool call</h2><p class="muted">All operations use the synthetic record demo-001.</p>
@@ -66,7 +66,7 @@ async function refresh(){
   for(const e of events){const row=el("div","","event"),desc=el("div","");desc.append(el("strong",e.event),el("small"," · "+e.actor.slice(0,8)+" · "+JSON.stringify(e.details)));row.append(desc,el("small",new Date(e.created_at).toLocaleTimeString()));$("auditList").append(row);}
 }
 async function resolve(id,approve){try{const result=await api("/api/approvals/"+encodeURIComponent(id),admin,"POST",{approve});$("result").textContent=JSON.stringify(result,null,2);note("Decision recorded.");await refresh();}catch(e){note(e.message);}}
-$("connect").onclick=async()=>{try{admin=$("admin").value;const r=await api("/api/agents",admin,"POST",{name:"Demo agent",grants:["customer.read","customer.update","customer.delete"]});agent=r.token;$("agentStatus").textContent="Agent registered: "+r.id;document.querySelectorAll(".action").forEach(b=>b.disabled=false);note("Ready to test.");await refresh();}catch(e){agent="";admin="";document.querySelectorAll(".action").forEach(b=>b.disabled=true);note(e.message);}};
+$("connect").onclick=async()=>{try{const root=$("admin").value;const workspace=await api("/api/workspaces",root,"POST",{name:"Demo workspace"});$("admin").value="";admin=workspace.admin_token;const r=await api("/api/agents",admin,"POST",{name:"Demo agent",grants:["customer.read","customer.update","customer.delete"]});agent=r.token;$("agentStatus").textContent="Workspace: "+workspace.id+" · Agent: "+r.id;document.querySelectorAll(".action").forEach(b=>b.disabled=false);note("Ready to test.");await refresh();}catch(e){agent="";admin="";$("admin").value="";document.querySelectorAll(".action").forEach(b=>b.disabled=true);note(e.message);}};
 $("refresh").onclick=()=>refresh().catch(e=>note(e.message));
 document.querySelectorAll(".action").forEach(b=>b.onclick=async()=>{try{const action=b.dataset.action;const payload={request_key:crypto.randomUUID(),action,customer_id:"demo-001"};if(action==="customer.update")payload.next_status=$("next").value;
 const r=await api("/api/actions",agent,"POST",payload);$("result").textContent=JSON.stringify(r,null,2);note("Policy decision: "+r.decision);await refresh();}catch(e){note(e.message);}});

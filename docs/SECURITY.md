@@ -1,14 +1,20 @@
-# Security boundaries of the local prototype
+# Security boundaries of the workspace prototype
 
-Only synthetic records and local mock actions exist. The gateway and mock tool are in one process, and there is no external connector. The demo is designed to teach deterministic authorization and approval enforcement, not to protect a live production system.
+Actvern handles only synthetic records and local mock actions. The gateway and mock tool execute in the same process. Do not expose the app to the internet or connect production systems.
 
-- Use a random administrator bearer credential; never commit it or share the database.
-- Agent tokens are generated randomly and persisted only as SHA-256 hashes.
-- Agent authentication and administrator authentication are separate.
-- Pending request payloads are immutable; approvals are linked to a specific request ID.
-- Requests fail closed if an operation is outside the set of grants or policy.
-- Revocation is rechecked before executing a pending request.
-- Audit rows are transactional, but not immutable against a database administrator.
-- The application is single-tenant and intentionally loopback-only; it does not provide TLS termination, user SSO, real tenant isolation, production secrets management, rate limiting, token expiry, approval expiry, or external tool idempotency.
+## Current safeguards
 
-Do not expose this prototype to the internet. Before handling real data or connecting real tools, introduce mature authentication and secret management, independent security reviews, tenant isolation, strict access controls, time-bound approvals, safe storage/retention policies, and appropriate network isolation. The product must never rely on model-generated text as proof of permission.
+- Bootstrap credential is used only to create workspaces, not read or administer their data.
+- Independent workspace-admin and agent tokens are randomly generated and stored as SHA-256 digests only; responses are marked no-store. No token renewal/recovery is available.
+- Workspace-administrator tokens expire in 24 hours; agents default to one hour, maximum one day.
+- All workspace-owned requests audit and customer operations authenticate and scope server-side queries. Composite database foreign keys prevent cross-workspace relationships.
+- Pending request payloads are immutable. Approvals are scoped to the owning workspace and request; they expire after five minutes. Expired pending requests are denied when a resolution is attempted.
+- Revocation, expiry, grant and policy-version checks are repeated at execution of a held request.
+- Transactions and row locks guard duplicate concurrent action keys and approvals for the synthetic database operation. That does not provide exactly-once external actions, which are out of scope.
+- Audit rows are transactional, not immutable against a database administrator; real secrets and private data are not supported.
+
+## Outstanding work
+
+Mature identity provider integration, refresh/recovery and administrator revocation, PostgreSQL row-level security or equivalent independent enforcement, asynchronous approval expiry, durable outbox/reconciliation for actual external effects, rate limits, real secret stores, explicit tenant threat model, TLS, secure deployment and independent security review. Do not rely on model-generated text as permission.
+
+The development Compose database binds to loopback only and uses a sample password. Configure a properly managed isolated database before any non-local use.
