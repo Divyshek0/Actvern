@@ -1,10 +1,12 @@
-name: Local demo tests
+name: Actvern tests
 on:
   pull_request:
   push:
     branches: [main]
+permissions:
+  contents: read
 jobs:
-  test:
+  sqlite:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -13,3 +15,45 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
+      - name: Verify migration consistency
+        env:
+          ACP_DATABASE_URL: sqlite:////tmp/actvern-migration.sqlite3
+        run: |
+          alembic upgrade head
+          alembic check
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: actvern
+          POSTGRES_PASSWORD: actvern-test-only
+          POSTGRES_DB: actvern_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U actvern -d actvern_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ACTVERN_TEST_POSTGRES_URL: postgresql+psycopg://actvern:actvern-test-only@localhost:5432/actvern_test
+      ACP_DATABASE_URL: postgresql+psycopg://actvern:actvern-test-only@localhost:5432/actvern_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: alembic upgrade head
+      - run: alembic check
+      - run: python -m unittest discover -s tests -v
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/browser_smoke.py
