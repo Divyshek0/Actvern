@@ -20,6 +20,7 @@ class IntegrationTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.calls=[]
+        self.malformed=False
         self.key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
         config=OIDCConfig("https://identity.example","actvern-api","https://identity.example/jwks","actvern-ui")
         signing_keys=SimpleNamespace(get_signing_key_from_jwt=lambda token:SimpleNamespace(key=self.key.public_key()))
@@ -36,6 +37,7 @@ class IntegrationTests(unittest.TestCase):
                   {"id":"call_3","type":"function","function":{"name":"customer_update","arguments":'{"next_status":"inactive"}'}},
                   {"id":"call_4","type":"function","function":{"name":"customer_delete","arguments":"{}"}}
                 ]
+                if self.malformed: calls.append({"id":"call_1","type":"function","function":{"name":"system_time","arguments":"{}"}})
                 return httpx.Response(200,json={"choices":[{"message":{"role":"assistant","content":None,"tool_calls":calls}}]})
             return httpx.Response(200,json={"choices":[{"message":{"role":"assistant","content":"Time and calculation returned; update awaits approval and delete was denied."}}]})
         adapter=ModelAdapter("fake-test-model-key","test-model",httpx.Client(transport=httpx.MockTransport(provider),trust_env=False))
@@ -79,6 +81,13 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(approved["result"]["status"],"inactive")
         record=self.client.get("/api/audit",headers=self.admin).json()
         self.assertFalse(any(e["event"]=="tool.executed" and e["request_id"]==actions[3]["id"] for e in record))
+    def test_malformed_model_response_has_no_tool_side_effect(self):
+        self.malformed=True
+        response=self.client.post("/api/chat",headers=self.agent,json={"prompt":"Invalid envelope"})
+        self.assertEqual(response.status_code,502)
+        self.assertEqual(self.client.get("/api/requests",headers=self.admin).json(),[])
+        self.malformed=False
+        self.assertEqual(self.client.post("/api/chat",headers=self.agent,json={"prompt":"Valid retry"}).status_code,200)
     def test_agent_listing_does_not_expose_tokens(self):
         r=self.client.get("/api/agents",headers=self.admin)
         self.assertEqual(r.status_code,200)

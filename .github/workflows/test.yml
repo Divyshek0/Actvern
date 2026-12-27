@@ -108,6 +108,15 @@ jobs:
           $data = Join-Path $env:RUNNER_TEMP "actvern-local-test"
           .\Start-Actvern.ps1 -DataDir $data -PrepareOnly -NoBrowser
           $first = (Get-Content (Join-Path $data "bootstrap.token") -Raw).Trim()
+          $held = [IO.File]::Open((Join-Path $data "actvern.lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+          try {
+            $blocked = $false
+            try { .\Start-Actvern.ps1 -DataDir $data -PrepareOnly -NoBrowser } catch {
+              if ($_ -match "already starting or running") { $blocked = $true } else { throw }
+            }
+            if (-not $blocked) { throw "Concurrent launcher was not blocked" }
+          } finally { $held.Dispose() }
+
           .\Start-Actvern.ps1 -DataDir $data -PrepareOnly -NoBrowser
           $second = (Get-Content (Join-Path $data "bootstrap.token") -Raw).Trim()
           if ($first -ne $second) { throw "Bootstrap credential changed unexpectedly" }

@@ -7,6 +7,14 @@ param(
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 Set-Location $root
+
+# Guard the database and bootstrap token against concurrent launcher instances.
+New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+$DataDir = (Resolve-Path $DataDir).Path
+try {
+    $launchLock = [IO.File]::Open((Join-Path $DataDir "actvern.lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+} catch { throw "Actvern is already starting or running with this data directory, or the directory is not writable." }
+try {
 if (-not $PrepareOnly) {
 $listen = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
 if ($listen) { throw "Port $Port is already in use. Stop the running application or select a free port with -Port." }
@@ -94,5 +102,21 @@ Write-Host "Data: $DataDir"
 Write-Host "Bootstrap credential (keep local; paste into your dashboard):"
 Write-Host $env:ACP_ADMIN_TOKEN
 Write-Host "Press Ctrl+C to stop. Nothing is exposed outside your device."
-if (-not $NoBrowser) { Start-Process $url }
+$browserJob = $null
+try {
+    if (-not $NoBrowser) {
+        $browserJob = Start-Job -ArgumentList $url -ScriptBlock {
+            param($serverUrl)
+            for ($attempt=0; $attempt -lt 120; $attempt++) {
+                try {
+                    $response = Invoke-RestMethod "$serverUrl/health" -TimeoutSec 1
+                    if ($response.status -eq "ok") { Start-Process $serverUrl; return }
+                } catch {}
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    }
 Invoke-Checked $python @("-m", "uvicorn", "app.main:from_environment", "--factory", "--host", "127.0.0.1", "--port", "$Port")
+
+} finally { if ($browserJob) { Stop-Job $browserJob -ErrorAction SilentlyContinue; Remove-Job $browserJob -Force -ErrorAction SilentlyContinue } }
+} finally { $launchLock.Dispose() }

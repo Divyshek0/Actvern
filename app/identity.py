@@ -30,8 +30,11 @@ class OIDCConfig:
 class OIDCVerifier:
     def __init__(self,config,signing_keys=None):
         self.config=config
-        self.jwks=signing_keys or jwt.PyJWKClient(config.jwks_url,timeout=5,cache_keys=True)
+        self.jwks=signing_keys or jwt.PyJWKClient(config.jwks_url,timeout=5,cache_keys=False,lifespan=300)
     def verify(self,token):
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != "RS256" or not isinstance(header.get("kid", ""), str):
+            raise jwt.InvalidTokenError("Unsupported access token header")
         key=self.jwks.get_signing_key_from_jwt(token)
         claims=jwt.decode(token,key.key,algorithms=["RS256"],issuer=self.config.issuer,
                           audience=self.config.audience,options={"require":["exp","iss","sub","aud"]})

@@ -29,6 +29,7 @@ def main():
                 page.get_by_label("Bootstrap credential").fill(token)
                 page.get_by_role("button",name="Create workspace",exact=True).click()
                 page.get_by_role("heading",name="Workspace overview").wait_for()
+                page.get_by_text("Database ready",exact=True).wait_for()
                 scene("01-overview")
                 page.get_by_role("button",name="Agents",exact=False).first.click()
                 page.get_by_role("heading",name="Agent registry").wait_for()

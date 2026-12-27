@@ -171,3 +171,37 @@ See [roadmap](docs/ROADMAP.md) and [security boundaries](docs/SECURITY.md).
 ## License
 
 License selection is pending project-owner confirmation. Do not assume commercial or redistribution permission until a license is added.
+
+### Phase 5: local reliability and recovery
+
+Actvern now checks the database on `GET /health` (503 when unavailable),
+rejects untrusted Host headers and cross-origin browser requests, caps incoming
+request bodies at 64 KiB including chunked uploads, and avoids echoing submitted
+values in validation errors. The environment entry point accepts loopback hosts
+only; it is not a reverse-proxy or Internet-facing deployment configuration.
+Model traffic is limited to two concurrent chat turns per server process, with
+a retryable busy response; malformed or duplicate provider tool-call envelopes
+are rejected before any tool runs. A failed turn after tool execution may still
+have recorded effects; inspect the audit trail rather than blindly retrying.
+The launcher holds an exclusive per-data-directory lock and opens the browser
+only when the health endpoint responds.
+
+To make a verified SQLite backup and recover it into a **new** file (stop the
+local app first and run from the repository root in PowerShell):
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.backup_local --source "$env:LOCALAPPDATA\Actvern\actvern.sqlite3" --destination "$env:LOCALAPPDATA\Actvern\backups\manual.sqlite3"
+.\.venv\Scripts\python.exe -m scripts.restore_local --source "$env:LOCALAPPDATA\Actvern\backups\manual.sqlite3" --destination "$env:LOCALAPPDATA\Actvern\recovered.sqlite3"
+```
+
+Recovery checks SQLite integrity, foreign keys and the current schema revision;
+it will never replace the active database or an existing recovery copy. Keep
+the original database and bootstrap token in a private directory. To activate
+a recovery copy, stop Actvern, retain the original database and any WAL/SHM
+sidecars in a separate private directory, and explicitly place the recovered
+file at the configured database path. Restoring a snapshot rolls back later records. The recovery copy revokes all
+agent and administrator credentials, disables OIDC memberships, denies pending
+requests and records recovery in each workspace audit. Recover local administrator
+access and explicitly re-register agents or rebind identities as needed. These
+controls improve defense in depth but are not a security audit or multi-tenant
+production deployment guarantee.
