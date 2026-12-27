@@ -1,0 +1,69 @@
+"""Verify the compiled React console against the real local HTTP API."""
+import os,subprocess,sys,tempfile,time,urllib.request
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+def main():
+    token="synthetic-react-test-bootstrap-token-32"
+    capture=os.environ.get("ACTVERN_REACT_CAPTURE")
+    if capture:Path(capture).mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory() as directory:
+        env={**os.environ,"ACP_ADMIN_TOKEN":token,"ACP_DB":directory+"/demo.sqlite3"}
+        for key in ("ACP_DATABASE_URL","ACTVERN_MODEL_API_KEY","ACTVERN_MODEL_NAME","ACTVERN_OIDC_ISSUER","ACTVERN_OIDC_AUDIENCE","ACTVERN_OIDC_JWKS_URL","ACTVERN_OIDC_CLIENT_ID"):env.pop(key,None)
+        process=subprocess.Popen([sys.executable,"-m","uvicorn","app.main:from_environment","--factory","--host","127.0.0.1","--port","8766"],env=env)
+        try:
+            for _ in range(100):
+                try:urllib.request.urlopen("http://127.0.0.1:8766/health",timeout=.3);break
+                except OSError:time.sleep(.1)
+            else:raise RuntimeError("API failed to start")
+            with sync_playwright() as p:
+                browser=p.chromium.launch(headless=True)
+                context=browser.new_context(viewport={"width":1300,"height":950},**({"record_video_dir":capture,"record_video_size":{"width":1300,"height":950}} if capture else {}))
+                page=context.new_page();errors=[]
+                page.on("pageerror",lambda error:errors.append(str(error)))
+                def scene(name):
+                    if capture:
+                        page.screenshot(path=str(Path(capture)/(name+".png")),full_page=True)
+                        page.wait_for_timeout(1400)
+                page.goto("http://127.0.0.1:8766/")
+                page.get_by_label("Bootstrap credential").fill(token)
+                page.get_by_role("button",name="Create workspace",exact=True).click()
+                page.get_by_role("heading",name="Workspace overview").wait_for()
+                scene("01-overview")
+                page.get_by_role("button",name="Agents",exact=False).first.click()
+                page.get_by_role("heading",name="Agent registry").wait_for()
+                page.get_by_role("button",name="Register agent",exact=True).click()
+                page.get_by_text("Agent created.",exact=False).wait_for()
+                scene("02-agent-registry")
+                page.get_by_role("button",name="Playground",exact=False).first.click()
+                page.get_by_role("heading",name="Agent playground").wait_for()
+                page.get_by_role("button",name="Run tool request").click()
+                page.wait_for_function("document.querySelector('pre').textContent.includes('executed')")
+                scene("03-allowed-read")
+                page.get_by_label("Action",exact=True).select_option("customer.update")
+                page.get_by_role("button",name="Run tool request").click()
+                page.wait_for_function("document.querySelector('pre').textContent.includes('pending')")
+                scene("04-awaiting-approval")
+                page.get_by_role("button",name="View approval inbox").click()
+                page.get_by_role("button",name="Approve",exact=True).first.click()
+                page.get_by_text("Approval processed.",exact=True).wait_for()
+                scene("05-approved")
+                page.get_by_role("button",name="Playground",exact=False).first.click()
+                page.get_by_label("Action",exact=True).select_option("customer.delete")
+                page.get_by_role("button",name="Run tool request").click()
+                page.wait_for_function("document.querySelector('pre').textContent.includes('denied')")
+                scene("06-delete-denied")
+                page.get_by_label("Action",exact=True).select_option("math.calculate")
+                page.get_by_role("button",name="Run tool request").click()
+                page.wait_for_function("document.querySelector('pre').textContent.includes('\"result\": 5')")
+                scene("07-real-calculator")
+                page.get_by_role("button",name="Audit",exact=False).first.click()
+                page.get_by_text("approval.granted",exact=True).wait_for()
+                scene("08-audit")
+                assert not errors,errors
+                context.close();browser.close()
+            print("React browser smoke passed: workspace, registered agent, read, approval, denied delete, actual calculator and audit.")
+        finally:
+            process.terminate();process.wait(timeout=10)
+
+if __name__=="__main__":main()

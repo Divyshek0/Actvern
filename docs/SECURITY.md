@@ -1,6 +1,6 @@
 # Security boundaries of the workspace prototype
 
-Actvern handles only synthetic records and local mock actions. The gateway and mock tool execute in the same process. Do not expose the app to the internet or connect production systems.
+Actvern handles only synthetic records and local mock actions. The gateway and tightly bounded tools execute in the same process. The optional model adapter sends submitted prompts and synthetic results to the configured model provider. Do not expose the app to the internet or connect production systems.
 
 ## Current safeguards
 
@@ -13,8 +13,15 @@ Actvern handles only synthetic records and local mock actions. The gateway and m
 - Transactions and row locks guard duplicate concurrent action keys and approvals for the synthetic database operation. That does not provide exactly-once external actions, which are out of scope.
 - Audit rows are transactional, not immutable against a database administrator; real secrets and private data are not supported.
 
+## Phase 3 integration safeguards
+
+- The model adapter is disabled by default. Only server-side configuration supplies provider credentials; the dashboard does not store them. A bounded two-call tool loop routes known, validated tool calls through the gateway. The model cannot approve its own held actions.
+- Real UTC time and arithmetic are scoped tools; no arbitrary code execution, filesystem access, or external application mutations.
+- OIDC access-token verification uses an allowlisted RS256 algorithm, trusted JWKS, issuer, audience, expiry and a required API scope. Workspace memberships bind to issuer + subject, never to a self-asserted email address.
+- Actvern sessions are bounded by the external token expiry, and revoking a membership revokes its existing sessions. React uses authorization code + PKCE. OIDC configuration and a live provider security review are still required.
+
 ## Outstanding work
 
-Mature identity provider integration, refresh/recovery and administrator revocation, PostgreSQL row-level security or equivalent independent enforcement, asynchronous approval expiry, durable outbox/reconciliation for actual external effects, rate limits, real secret stores, explicit tenant threat model, TLS, secure deployment and independent security review. Do not rely on model-generated text as permission.
+External identity-provider deployment and end-to-end sign-in verification, refresh/recovery and local administrator management, PostgreSQL row-level security or equivalent independent enforcement, asynchronous approval expiry, durable outbox/reconciliation for actual external effects, rate limits, real secret stores, explicit tenant threat model, TLS, secure deployment and independent security review. Do not rely on model-generated text as permission.
 
 The development Compose database binds to loopback only and uses a sample password. Configure a properly managed isolated database before any non-local use.
