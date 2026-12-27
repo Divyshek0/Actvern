@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Actvern · Local demo</title>
+<style>
+:root{color-scheme:dark;--bg:#10151e;--panel:#18212e;--line:#2d3b4c;--text:#e9f0f8;--muted:#aabaca;--blue:#88b8ff;--green:#91dfbf;--amber:#f5d17d;--red:#ff9e9e}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+header{border-bottom:1px solid var(--line);padding:22px 5vw;display:flex;justify-content:space-between;align-items:center}
+h1,h2,p{margin:0}h1{font-size:21px}h2{font-size:18px;margin-bottom:12px}small,.muted{color:var(--muted)}
+main{max-width:1160px;margin:32px auto;padding:0 24px}.lead{font-size:30px;letter-spacing:-.6px;margin-bottom:8px}.intro{margin-bottom:28px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px}
+label{display:block;font-weight:600;margin:12px 0 5px}input,button,select{font:inherit;border-radius:7px;color:var(--text);border:1px solid var(--line);background:#10151e;padding:10px}
+input{width:100%}button{cursor:pointer;background:#2a4160;border-color:#45698e;font-weight:600}button:disabled{opacity:.4;cursor:not-allowed}
+button.danger{background:#432c35;border-color:#835362}button.confirm{background:#244a42;border-color:#3f8271}.row{display:flex;gap:9px;flex-wrap:wrap;margin-top:13px}
+pre{overflow:auto;background:#0e141c;padding:13px;border-radius:8px;min-height:100px;font-size:12px;color:var(--muted)}
+#requests,#audit{margin-top:16px}.event{display:flex;gap:12px;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding:12px 0}.event strong{font-size:13px}.event div{min-width:0;overflow-wrap:anywhere}
+.badge{border:1px solid var(--line);color:var(--muted);padding:4px 8px;border-radius:20px;white-space:nowrap;font-size:12px}
+.pending{color:var(--amber)}.executed{color:var(--green)}.denied{color:var(--red)}#notice{white-space:pre-wrap;color:var(--amber);margin:12px 0;min-height:25px}
+@media(max-width:760px){.grid{grid-template-columns:1fr}header{padding:16px}main{margin:24px auto;padding:0 16px}.lead{font-size:25px}}
+</style>
+</head>
+<body>
+<header><h1>Actvern</h1><span class="badge">Synthetic local demo</span></header>
+<main>
+<h2 class="lead">Know what your agents are allowed to do.</h2>
+<p class="intro">Requests are evaluated by a server-side policy; an update requires approval, and destructive actions never execute.</p>
+<div class="grid">
+<section class="panel">
+<h2>1. Connect administrator</h2><p class="muted">Enter the local demo token. Credentials are kept in this tab's memory only.</p>
+<label for="admin">Administrator token</label><input id="admin" type="password" autocomplete="off" placeholder="Your local ACP_ADMIN_TOKEN">
+<div class="row"><button id="connect">Connect &amp; register demo agent</button><button id="refresh">Refresh</button></div>
+<p id="agentStatus" class="muted" style="margin-top:12px">No agent registered.</p>
+</section>
+<section class="panel">
+<h2>2. Simulate a tool call</h2><p class="muted">All operations use the synthetic record demo-001.</p>
+<div class="row"><button class="action" data-action="customer.read" disabled>Read record</button><button class="action" data-action="customer.update" disabled>Update record</button><button class="action danger" data-action="customer.delete" disabled>Delete record</button></div>
+<label for="next">New status for an update</label><select id="next"><option value="inactive">Inactive</option><option value="active">Active</option></select>
+<pre id="result">No request yet.</pre>
+</section>
+</div>
+<p id="notice" role="status"></p>
+<section class="panel" id="requests"><h2>3. Requests and approvals</h2><p class="muted">Pending requests can only be resolved by the administrator.</p><div id="requestList"></div></section>
+<section class="panel" id="audit"><h2>4. Audit trail</h2><p class="muted">Each policy decision, approval, and tool execution is recorded.</p><div id="auditList"></div></section>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let admin="", agent="";
+function note(text){$("notice").textContent=text;}
+async function api(url,token,method="GET",body){
+  const response=await fetch(url,{method,headers:{"Authorization":"Bearer "+token, ...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const data=await response.json(); if(!response.ok)throw Error(typeof data.detail==="string"?data.detail:JSON.stringify(data.detail));return data;
+}
+function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;}
+async function refresh(){
+  const [requests,events]=await Promise.all([api("/api/requests",admin),api("/api/audit",admin)]);
+  $("requestList").replaceChildren();
+  for(const r of requests){
+    const row=el("div","","event"),desc=el("div","");desc.append(el("strong",r.action),el("small"," · "+r.customer_id+" · "+r.id.slice(0,8)));
+    const side=el("div","");side.append(el("span",r.status,"badge "+r.status));
+    if(r.status==="pending"){const a=el("button","Approve","confirm"),d=el("button","Deny","danger");a.onclick=()=>resolve(r.id,true);d.onclick=()=>resolve(r.id,false);const buttons=el("div","","row");buttons.append(a,d);side.append(buttons);}
+    row.append(desc,side);$("requestList").append(row);
+  }
+  $("auditList").replaceChildren();
+  for(const e of events){const row=el("div","","event"),desc=el("div","");desc.append(el("strong",e.event),el("small"," · "+e.actor.slice(0,8)+" · "+JSON.stringify(e.details)));row.append(desc,el("small",new Date(e.created_at).toLocaleTimeString()));$("auditList").append(row);}
+}
+async function resolve(id,approve){try{const result=await api("/api/approvals/"+encodeURIComponent(id),admin,"POST",{approve});$("result").textContent=JSON.stringify(result,null,2);note("Decision recorded.");await refresh();}catch(e){note(e.message);}}
+$("connect").onclick=async()=>{try{admin=$("admin").value;const r=await api("/api/agents",admin,"POST",{name:"Demo agent",grants:["customer.read","customer.update","customer.delete"]});agent=r.token;$("agentStatus").textContent="Agent registered: "+r.id;document.querySelectorAll(".action").forEach(b=>b.disabled=false);note("Ready to test.");await refresh();}catch(e){agent="";admin="";document.querySelectorAll(".action").forEach(b=>b.disabled=true);note(e.message);}};
+$("refresh").onclick=()=>refresh().catch(e=>note(e.message));
+document.querySelectorAll(".action").forEach(b=>b.onclick=async()=>{try{const action=b.dataset.action;const payload={request_key:crypto.randomUUID(),action,customer_id:"demo-001"};if(action==="customer.update")payload.next_status=$("next").value;
+const r=await api("/api/actions",agent,"POST",payload);$("result").textContent=JSON.stringify(r,null,2);note("Policy decision: "+r.decision);await refresh();}catch(e){note(e.message);}});
+</script>
+</body></html>
