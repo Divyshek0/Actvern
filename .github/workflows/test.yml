@@ -90,3 +90,26 @@ jobs:
           name: actvern-react-dashboard-demo
           path: /tmp/actvern-react-demo
           retention-days: 7
+  windows-local:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Verify Windows launcher and persistent local data
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "actvern-local-test"
+          .\Start-Actvern.ps1 -DataDir $data -PrepareOnly -NoBrowser
+          $first = (Get-Content (Join-Path $data "bootstrap.token") -Raw).Trim()
+          .\Start-Actvern.ps1 -DataDir $data -PrepareOnly -NoBrowser
+          $second = (Get-Content (Join-Path $data "bootstrap.token") -Raw).Trim()
+          if ($first -ne $second) { throw "Bootstrap credential changed unexpectedly" }
+          & .\.venv\Scripts\python.exe tests/windows_local_smoke.py
+          if ($LASTEXITCODE -ne 0) { throw "Windows local smoke failed" }

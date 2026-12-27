@@ -13,6 +13,19 @@ workspaces = Table(
     Column("id", String(36), primary_key=True), Column("name", String(80), nullable=False),
     Column("created_at", BigInteger, nullable=False),
 )
+workspace_policies=Table(
+    "workspace_policies",metadata,
+    Column("workspace_id",String(36),ForeignKey("workspaces.id"),primary_key=True),
+    Column("version",Integer,nullable=False),
+    Column("rules",Text,nullable=False),Column("updated_at",BigInteger,nullable=False),
+)
+policy_history=Table(
+    "policy_history",metadata,
+    Column("workspace_id",String(36),ForeignKey("workspaces.id"),primary_key=True),
+    Column("version",Integer,primary_key=True),
+    Column("rules",Text,nullable=False),Column("actor",String(36),nullable=False),
+    Column("created_at",BigInteger,nullable=False),
+)
 oidc_memberships = Table(
     "oidc_memberships", metadata,
     Column("id", String(36), primary_key=True),
@@ -37,6 +50,7 @@ agents = Table(
     Column("name", String(80), nullable=False),
     Column("token_hash", String(64), unique=True, nullable=False),
     Column("grants", Text, nullable=False),
+    Column("credential_epoch", Integer, nullable=False, server_default="1"),
     Column("expires_at", BigInteger, nullable=False),
     Column("active", Boolean, nullable=False),
     UniqueConstraint("workspace_id", "id", name="uq_agent_workspace_id"),
@@ -53,6 +67,7 @@ requests = Table(
     Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=False),
     Column("agent_id", String(36), nullable=False),
     Column("request_key", String(100), nullable=False),
+    Column("credential_epoch", Integer, nullable=False, server_default="1"),
     Column("action", String(32), nullable=False), Column("customer_id", String(36), nullable=True),
     Column("tool_args", Text),
     Column("next_status", String(16)),
@@ -106,6 +121,9 @@ class Store:
         if initialize and schema.has_table("requests") and "tool_args" not in {c["name"] for c in schema.get_columns("requests")}:
             self.engine.dispose()
             raise RuntimeError("Older demo schema detected. Use a fresh v3 SQLite file or apply the documented migration on PostgreSQL.")
+        if initialize and schema.has_table("requests") and "credential_epoch" not in {c["name"] for c in schema.get_columns("requests")}:
+            self.engine.dispose()
+            raise RuntimeError("Older local database detected. Apply the documented Alembic upgrade before starting.")
         if initialize:
             metadata.create_all(self.engine)
 

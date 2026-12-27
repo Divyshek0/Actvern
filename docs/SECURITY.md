@@ -4,8 +4,8 @@ Actvern handles only synthetic records and local mock actions. The gateway and t
 
 ## Current safeguards
 
-- Bootstrap credential is used only to create workspaces, not read or administer their data.
-- Independent workspace-admin and agent tokens are randomly generated and stored as SHA-256 digests only; responses are marked no-store. No token renewal/recovery is available.
+- Bootstrap credential is a local-root capability: it can create/list workspace metadata, bind OIDC identities and recover local administrator access. It cannot directly read workspace requests, approve actions or query audit history. Anyone with it can issue a new local admin credential; protect it accordingly.
+- Independent workspace-admin and agent tokens are randomly generated and stored as SHA-256 digests only; responses are marked no-store. Token rotation and local administrator recovery are now explicit, audited operations. Recovery revokes prior local admin sessions.
 - Workspace-administrator tokens expire in 24 hours; agents default to one hour, maximum one day.
 - All workspace-owned requests audit and customer operations authenticate and scope server-side queries. Composite database foreign keys prevent cross-workspace relationships.
 - Pending request payloads are immutable. Approvals are scoped to the owning workspace and request; they expire after five minutes. Expired pending requests are denied when a resolution is attempted.
@@ -22,6 +22,6 @@ Actvern handles only synthetic records and local mock actions. The gateway and t
 
 ## Outstanding work
 
-External identity-provider deployment and end-to-end sign-in verification, refresh/recovery and local administrator management, PostgreSQL row-level security or equivalent independent enforcement, asynchronous approval expiry, durable outbox/reconciliation for actual external effects, rate limits, real secret stores, explicit tenant threat model, TLS, secure deployment and independent security review. Do not rely on model-generated text as permission.
+External identity-provider deployment and end-to-end sign-in verification, refresh/recovery and local administrator management, PostgreSQL row-level security or equivalent independent enforcement, asynchronous approval expiry, durable outbox/reconciliation for actual external effects, rate limits, real secret stores, explicit tenant threat model, TLS, secure deployment and independent security review. Do not rely on model-generated text as permission. Policy Studio is restrictive-only, versioned, and simulation never executes tools. Pending authorizations are bound to both policy version and credential epoch.
 
 The development Compose database binds to loopback only and uses a sample password. Configure a properly managed isolated database before any non-local use.

@@ -24,6 +24,7 @@ from .store import Store, workspaces, administrators, agents, customers, request
 
 from .identity import OIDCConfig, OIDCVerifier
 from .model_adapter import ModelAdapter, SYSTEM
+from .local_management import current_policy, policy_identifier, seed_policy, mount_local_management
 
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
@@ -140,7 +141,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             raise RuntimeError("Database not initialized; run the documented Alembic upgrade")
         with store.engine.connect() as connection:
             revision=connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        if revision!="0002_agent_console":
+        if revision!="0003_local_policy":
             store.close()
             raise RuntimeError("Database schema version mismatch; run the documented Alembic upgrade")
 
@@ -150,7 +151,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.3.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.4.0-demo", lifespan=lifespan)
     app.state.store = store
 
     @app.middleware("http")
@@ -261,6 +262,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                         token_hash=token_hash(token),expires_at=expires,active=True))
             con.execute(insert(customers).values(workspace_id=workspace_id,id="demo-001",
                         name="Example Customer",status="active"))
+            seed_policy(con,workspace_id,admin_id,at)
             audit(con,workspace_id,None,"workspace.created",admin_id,{},at)
         return {"id":workspace_id,"name":payload.name,"admin_token":token,
                 "admin_expires_at":utc_timestamp(expires)}
@@ -290,8 +292,8 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
     def list_agents(authorization:str|None=Header(default=None)):
         with store.transaction() as con:
             admin=authenticate_admin(con,authorization,current_time())
-            rows=con.execute(select(agents.c.id,agents.c.name,agents.c.grants,agents.c.expires_at,agents.c.active).where(agents.c.workspace_id==admin["workspace_id"])).mappings().all()
-            return [{"id":r["id"],"name":r["name"],"grants":json.loads(r["grants"]),"expires_at":utc_timestamp(r["expires_at"]),"active":r["active"] and r["expires_at"]>current_time()} for r in rows]
+            rows=con.execute(select(agents.c.id,agents.c.name,agents.c.grants,agents.c.expires_at,agents.c.active,agents.c.credential_epoch).where(agents.c.workspace_id==admin["workspace_id"])).mappings().all()
+            return [{"id":r["id"],"name":r["name"],"grants":json.loads(r["grants"]),"expires_at":utc_timestamp(r["expires_at"]),"active":r["active"] and r["expires_at"]>current_time(),"revoked":not r["active"],"credential_epoch":r["credential_epoch"]} for r in rows]
 
     @app.post("/api/agents/{agent_id}/revoke")
     def revoke(agent_id: str, authorization: str | None = Header(default=None)):
@@ -320,16 +322,18 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                 if (previous["action"],previous["customer_id"],previous["next_status"],previous["tool_args"])!=(payload.action,payload.customer_id,payload.next_status,args):
                     raise HTTPException(409,"Idempotency key already used for another action")
                 return render(previous)
-            decision=evaluate(payload.action,set(json.loads(agent["grants"])))
+            policy=current_policy(con,workspace_id)
+            decision=evaluate(payload.action,set(json.loads(agent["grants"])),json.loads(policy["rules"]))
+            version=policy_identifier(policy)
             req_id=uuid4()
             status="pending" if decision==Decision.APPROVAL else "denied" if decision==Decision.DENY else "authorized"
             approval_expires_at=at+300 if decision==Decision.APPROVAL else None
             con.execute(insert(requests).values(id=req_id,workspace_id=workspace_id,agent_id=agent["id"],
-                        request_key=payload.request_key,action=payload.action,customer_id=payload.customer_id,
-                        next_status=payload.next_status,tool_args=args,status=status,decision=decision,policy_version=POLICY_VERSION,
+                        request_key=payload.request_key,credential_epoch=agent["credential_epoch"],action=payload.action,customer_id=payload.customer_id,
+                        next_status=payload.next_status,tool_args=args,status=status,decision=decision,policy_version=version,
                         created_at=at,approval_expires_at=approval_expires_at))
             audit(con,workspace_id,req_id,"policy.evaluated",agent["id"],
-                  {"decision":decision,"action":payload.action,"policy_version":POLICY_VERSION},at)
+                  {"decision":decision,"action":payload.action,"policy_version":version},at)
             row=con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one()
             if decision==Decision.ALLOW:
                 execute_mock(con,row,at)
@@ -388,10 +392,12 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                               .with_for_update()).mappings().first()
             row=con.execute(select(requests).where(scope).with_for_update()).mappings().one()
             if row["status"]!="pending": raise HTTPException(409,"Request not pending")
+            policy=current_policy(con,workspace_id)
             at=current_time()
             permitted=(admin["expires_at"]>at and agent is not None and agent["active"] and agent["expires_at"]>at
-                       and row["approval_expires_at"]>at and row["policy_version"]==POLICY_VERSION
-                       and evaluate(row["action"],set(json.loads(agent["grants"])))==Decision.APPROVAL)
+                       and row["approval_expires_at"]>at and row["policy_version"]==policy_identifier(policy)
+                       and row["credential_epoch"]==agent["credential_epoch"]
+                       and evaluate(row["action"],set(json.loads(agent["grants"])),json.loads(policy["rules"]))==Decision.APPROVAL)
             if not payload.approve or not permitted:
                 reason="rejected" if not payload.approve else "expired" if row["approval_expires_at"]<=at else "authorization changed"
                 con.execute(update(requests).where(scope).values(status="denied"))
@@ -417,9 +423,10 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             return [render(r) for r in con.execute(select(requests).where(requests.c.workspace_id==admin["workspace_id"])
                        .order_by(requests.c.created_at.desc(),requests.c.id).limit(200)).mappings()]
 
+    mount_local_management(app,store,authenticate_bootstrap,authenticate_admin,authenticate_agent,current_time,token_hash,audit,render,utc_timestamp)
     return app
 
 def from_environment():
-    database=os.environ.get("ACP_DATABASE_URL",os.environ.get("ACP_DB","data/demo-v3.sqlite3"))
+    database=os.environ.get("ACP_DATABASE_URL",os.environ.get("ACP_DB","data/demo-v4.sqlite3"))
     config=OIDCConfig.from_environment()
     return create_app(database,os.environ["ACP_ADMIN_TOKEN"],initialize=not database.startswith("postgresql"),model_adapter=ModelAdapter.from_environment(),oidc_verifier=OIDCVerifier(config) if config else None)

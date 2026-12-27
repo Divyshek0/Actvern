@@ -12,3 +12,5 @@ data/
 !.env.example
 
 frontend/.vite/
+
+frontend/.actvern-*.sha256
