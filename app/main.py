@@ -9,12 +9,16 @@ import jwt
 import httpx
 import time
 import uuid
+from threading import BoundedSemaphore
 from datetime import datetime, timezone
 from typing import Literal
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import OperationalError, TimeoutError as DBTimeoutError, SQLAlchemyError
+from .request_guard import RequestGuard
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator, FiniteFloat, ValidationError
 from sqlalchemy import select, insert, update, and_, inspect, text
@@ -32,7 +36,10 @@ def token_hash(token: str) -> str:
 def bearer(raw: str | None) -> str:
     if not raw or not raw.startswith("Bearer ") or not raw[7:]:
         raise HTTPException(401, "Bearer credential required")
-    return raw[7:]
+    token = raw[7:]
+    if len(token) > 8192 or not token.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in token):
+        raise HTTPException(401, "Invalid bearer credential")
+    return token
 
 def uuid4():
     return str(uuid.uuid4())
@@ -92,7 +99,7 @@ class IdentityExchange(BaseModel):
 
 class Resolution(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    approve: bool
+    approve: bool = Field(strict=True)
 
 def audit(con, workspace, req_id, event, actor, details, at):
     con.execute(insert(audit_events).values(workspace_id=workspace, request_id=req_id,
@@ -131,7 +138,7 @@ def execute_mock(con, row, at):
     audit(con,row["workspace_id"],row["id"],"tool.executed",row["agent_id"],{"action":row["action"]},at)
 
 
-def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True, model_adapter=None, oidc_verifier=None):
+def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True, model_adapter=None, oidc_verifier=None, allowed_hosts=("127.0.0.1", "localhost", "::1", "testserver")):
     if len(admin_token) < 32:
         raise ValueError("Use a random bootstrap token of at least 32 characters")
     store = Store(path, initialize=initialize)
@@ -151,14 +158,23 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.4.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.5.0-demo", lifespan=lifespan)
     app.state.store = store
+    model_slots = BoundedSemaphore(2)
 
-    @app.middleware("http")
-    async def no_store(request, call_next):
-        response=await call_next(request)
-        response.headers["Cache-Control"]="no-store"
-        return response
+    app.add_middleware(RequestGuard, allowed_hosts=allowed_hosts)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_payload(_request, exc):
+        # Validation errors must not echo credentials, prompt contents or raw inputs.
+        return JSONResponse({"detail": [{"loc": list(e["loc"]), "type": e["type"]}
+                                         for e in exc.errors()]}, status_code=422)
+
+    @app.exception_handler(OperationalError)
+    @app.exception_handler(DBTimeoutError)
+    async def unavailable_database(_request, _exc):
+        return JSONResponse({"detail": "Database temporarily unavailable. Check status before retrying."},
+                            status_code=503, headers={"Retry-After": "5"})
 
     def current_time():
         return int(clock())
@@ -188,6 +204,12 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
 
     @app.get("/health")
     def health():
+        try:
+            with store.engine.connect() as con:
+                con.execute(select(workspaces.c.id).limit(1)).first()
+        except SQLAlchemyError:
+            return JSONResponse({"status":"unavailable","detail":"Database unavailable"},
+                                status_code=503, headers={"Retry-After":"5"})
         return {"status":"ok","mode":"synthetic-demo","storage":store.engine.dialect.name}
 
     web=Path(__file__).resolve().parent.parent/"frontend"/"dist"
@@ -344,11 +366,25 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         with store.transaction() as con:
             authenticate_agent(con,authorization,current_time())
         if not model_adapter:raise HTTPException(503,"Model integration is not configured")
+        if not model_slots.acquire(blocking=False):
+            raise HTTPException(429, "Model gateway busy; wait before starting another chat",
+                                headers={"Retry-After":"5"})
         messages=[{"role":"system","content":SYSTEM},{"role":"user","content":payload.prompt}]
         try:
             message=model_adapter.complete(messages,True)
             calls=message.get("tool_calls") or []
             if not isinstance(calls,list) or len(calls)>5:raise ValueError("Too many tool calls")
+            # Validate the whole provider envelope before allowing any tool execution.
+            identifiers = set()
+            for call in calls:
+                if (not isinstance(call, dict) or call.get("type") != "function"
+                        or not isinstance(call.get("id"), str) or not 1 <= len(call["id"]) <= 200
+                        or call["id"] in identifiers or not isinstance(call.get("function"), dict)
+                        or not isinstance(call["function"].get("name"), str)
+                        or not isinstance(call["function"].get("arguments"), str)
+                        or len(call["function"]["arguments"]) > 8192):
+                    raise ValueError("Invalid tool call envelope")
+                identifiers.add(call["id"])
             if not calls:return {"reply":str(message.get("content") or ""),"actions":[]}
             messages.append({"role":"assistant","content":message.get("content"),"tool_calls":calls})
             actions=[]
@@ -377,6 +413,8 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         except (httpx.HTTPError,ValueError,TypeError,KeyError,IndexError):
             # Keep any already-recorded decisions visible; do not retry tool actions.
             raise HTTPException(502,"Model request failed; review the audit trail before retrying")
+        finally:
+            model_slots.release()
 
     @app.post("/api/approvals/{request_id}")
     def resolve(request_id:str,payload:Resolution,authorization:str|None=Header(default=None)):
@@ -429,4 +467,4 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
 def from_environment():
     database=os.environ.get("ACP_DATABASE_URL",os.environ.get("ACP_DB","data/demo-v4.sqlite3"))
     config=OIDCConfig.from_environment()
-    return create_app(database,os.environ["ACP_ADMIN_TOKEN"],initialize=not database.startswith("postgresql"),model_adapter=ModelAdapter.from_environment(),oidc_verifier=OIDCVerifier(config) if config else None)
+    return create_app(database,os.environ["ACP_ADMIN_TOKEN"],initialize=not database.startswith("postgresql"),model_adapter=ModelAdapter.from_environment(),oidc_verifier=OIDCVerifier(config) if config else None, allowed_hosts=("127.0.0.1", "localhost", "::1"))
