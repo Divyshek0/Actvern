@@ -205,3 +205,30 @@ requests and records recovery in each workspace audit. Recover local administrat
 access and explicitly re-register agents or rebind identities as needed. These
 controls improve defense in depth but are not a security audit or multi-tenant
 production deployment guarantee.
+
+### Phase 6: runtime containment and usage budgets
+
+The Overview dashboard includes workspace-wide request budgets and an emergency
+pause. Budgets are durable fixed-minute counters, shared across all agents in
+one workspace and across server processes using the same database. Defaults:
+120 newly admitted tool requests and 10 model turns per minute. Configure limits
+from 1–1000 and 1–120 respectively; the API rejects excess requests with 429 and
+a Retry-After header. A matching idempotent action replay returns the original
+record without consuming another slot. A pending/denied new tool request does
+consume a slot. A model turn may entail two provider calls and up to five
+individually governed tools; these limits are **not** token or monetary budgets.
+
+Emergency pause blocks new tool requests and model turns (423), permits existing
+record inspection, and changes the runtime epoch. Old pending approvals and
+in-flight model-generated tools cannot execute after a pause/resume cycle.
+Already completed tools cannot be undone, and in-flight network requests cannot
+be recalled. Administrators can inspect audit records and explicitly resume;
+settings updates use version checks and are audited. Restored snapshots begin
+paused, with all old credentials revoked. The Windows launcher backs up and
+upgrades the database to revision 0004 automatically; older snapshots must be
+migrated offline with their matching schema before recovery into this release.
+
+Design references: [OWASP agentic tool misuse](https://genai.owasp.org/agentic-applications-2026/asi02-tool-misuse-and-exploitation/),
+[OWASP unbounded consumption](https://genai.owasp.org/llmrisk/llm102025-unbounded-consumption/),
+and [NIST AI RMF Core](https://airc.nist.gov/airmf-resources/airmf/5-sec-core/).
+These informed the design; they do not certify Actvern's security or compliance.

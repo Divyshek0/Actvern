@@ -21,6 +21,7 @@ class IntegrationTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory()
         self.calls=[]
         self.malformed=False
+        self.pause_during_provider=False
         self.key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
         config=OIDCConfig("https://identity.example","actvern-api","https://identity.example/jwks","actvern-ui")
         signing_keys=SimpleNamespace(get_signing_key_from_jwt=lambda token:SimpleNamespace(key=self.key.public_key()))
@@ -37,6 +38,9 @@ class IntegrationTests(unittest.TestCase):
                   {"id":"call_3","type":"function","function":{"name":"customer_update","arguments":'{"next_status":"inactive"}'}},
                   {"id":"call_4","type":"function","function":{"name":"customer_delete","arguments":"{}"}}
                 ]
+                if self.pause_during_provider:
+                    self.runtime_config(True, 2)
+                    self.runtime_config(False, 2)
                 if self.malformed: calls.append({"id":"call_1","type":"function","function":{"name":"system_time","arguments":"{}"}})
                 return httpx.Response(200,json={"choices":[{"message":{"role":"assistant","content":None,"tool_calls":calls}}]})
             return httpx.Response(200,json={"choices":[{"message":{"role":"assistant","content":"Time and calculation returned; update awaits approval and delete was denied."}}]})
@@ -88,6 +92,25 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/requests",headers=self.admin).json(),[])
         self.malformed=False
         self.assertEqual(self.client.post("/api/chat",headers=self.agent,json={"prompt":"Valid retry"}).status_code,200)
+    def runtime_config(self,paused,limit):
+        version=self.client.get("/api/runtime",headers=self.admin).json()["version"]
+        response=self.client.put("/api/runtime",headers=self.admin,json={"expected_version":version,"paused":paused,"action_limit":120,"chat_limit":limit})
+        self.assertEqual(response.status_code,200)
+    def test_model_turn_budget_blocks_provider_before_call(self):
+        self.runtime_config(True,1)
+        self.assertEqual(self.client.post("/api/chat",headers=self.agent,json={"prompt":"Paused"}).status_code,423)
+        self.assertEqual(len(self.calls),0)
+        self.runtime_config(False,1)
+        self.assertEqual(self.client.post("/api/chat",headers=self.agent,json={"prompt":"Allowed turn"}).status_code,200)
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(self.client.post("/api/chat",headers=self.agent,json={"prompt":"Exhausted"}).status_code,429)
+        self.assertEqual(len(self.calls),2)
+    def test_pause_resume_during_model_turn_stops_remaining_tools(self):
+        self.pause_during_provider=True
+        result=self.client.post("/api/chat",headers=self.agent,json={"prompt":"In-flight turn"}).json()
+        self.assertIn("stopped",result["reply"])
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.client.get("/api/requests",headers=self.admin).json(),[])
     def test_agent_listing_does_not_expose_tokens(self):
         r=self.client.get("/api/agents",headers=self.admin)
         self.assertEqual(r.status_code,200)

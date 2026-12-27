@@ -4,14 +4,27 @@ from pathlib import Path
 
 from sqlalchemy import (
     BigInteger, Boolean, Column, ForeignKey, ForeignKeyConstraint, Index,
-    Integer, MetaData, String, Table, Text, UniqueConstraint, create_engine, event, inspect
+    Integer, MetaData, String, Table, Text, UniqueConstraint, create_engine, event, inspect, false as sa_false
 )
 
+SCHEMA_REVISION = "0004_runtime_controls"
 metadata = MetaData()
 workspaces = Table(
     "workspaces", metadata,
     Column("id", String(36), primary_key=True), Column("name", String(80), nullable=False),
     Column("created_at", BigInteger, nullable=False),
+)
+runtime_controls = Table(
+    "runtime_controls", metadata,
+    Column("workspace_id", String(36), ForeignKey("workspaces.id"), primary_key=True),
+    Column("version", Integer, nullable=False, server_default="1"),
+    Column("epoch", Integer, nullable=False, server_default="1"),
+    Column("paused", Boolean, nullable=False, server_default=sa_false()),
+    Column("action_limit", Integer, nullable=False, server_default="120"),
+    Column("chat_limit", Integer, nullable=False, server_default="10"),
+    Column("window_start", BigInteger, nullable=False, server_default="0"),
+    Column("actions_used", Integer, nullable=False, server_default="0"),
+    Column("chats_used", Integer, nullable=False, server_default="0"),
 )
 workspace_policies=Table(
     "workspace_policies",metadata,
@@ -68,6 +81,7 @@ requests = Table(
     Column("agent_id", String(36), nullable=False),
     Column("request_key", String(100), nullable=False),
     Column("credential_epoch", Integer, nullable=False, server_default="1"),
+    Column("runtime_epoch", Integer, nullable=False, server_default="1"),
     Column("action", String(32), nullable=False), Column("customer_id", String(36), nullable=True),
     Column("tool_args", Text),
     Column("next_status", String(16)),
@@ -124,6 +138,9 @@ class Store:
         if initialize and schema.has_table("requests") and "credential_epoch" not in {c["name"] for c in schema.get_columns("requests")}:
             self.engine.dispose()
             raise RuntimeError("Older local database detected. Apply the documented Alembic upgrade before starting.")
+        if initialize and schema.has_table("requests") and ("runtime_epoch" not in {c["name"] for c in schema.get_columns("requests")} or not schema.has_table("runtime_controls")):
+            self.engine.dispose()
+            raise RuntimeError("Older local database detected. Back up and apply Alembic upgrade before starting.")
         if initialize:
             metadata.create_all(self.engine)
 

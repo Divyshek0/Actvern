@@ -153,5 +153,57 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(statuses,[200,409])
         self.assertEqual(sum(e["request_id"]==pending["id"] and e["event"]=="tool.executed" for e in self.audit()),1)
 
+
+    def runtime(self,paused=False,action_limit=120,chat_limit=10,headers=None):
+        headers=headers or self.admin
+        state=self.client.get("/api/runtime",headers=headers).json()
+        return self.client.put("/api/runtime",headers=headers,json={"expected_version":state["version"],
+            "paused":paused,"action_limit":action_limit,"chat_limit":chat_limit})
+
+    def test_workspace_quota_shared_and_idempotent(self):
+        self.assertEqual(self.runtime(action_limit=2).status_code,200)
+        first=self.act("customer.read","quota-read1")
+        self.assertEqual(first.status_code,200)
+        self.assertEqual(self.act("customer.read","quota-read1").json()["id"],first.json()["id"])
+        other=self.client.post("/api/agents",headers=self.admin,json={"name":"Other agent","grants":["customer.read"]}).json()
+        second={"Authorization":"Bearer "+other["token"]}
+        self.assertEqual(self.act("customer.read","quota-read2",headers=second).status_code,200)
+        denied=self.act("customer.read","quota-read3")
+        self.assertEqual(denied.status_code,429)
+        self.assertGreater(int(denied.headers["retry-after"]),0)
+        self.assertEqual(self.client.get("/api/runtime",headers=self.admin).json()["actions_used"],2)
+        self.clock[0]+=60
+        self.assertEqual(self.act("customer.read","quota-read3").status_code,200)
+        self.assertEqual(self.client.get("/api/runtime",headers=self.admin).json()["actions_used"],1)
+
+    def test_pause_invalidates_approval_and_isolates_workspaces(self):
+        pending=self.act("customer.update","pause-pending",status="inactive").json()
+        _,admin_b,_,agent_b=self.make_workspace("Unaffected")
+        self.assertEqual(self.runtime(paused=True).status_code,200)
+        self.assertEqual(self.act("customer.read","pause-read").status_code,423)
+        self.assertEqual(self.act("customer.read","beta-read",headers=agent_b).status_code,200)
+        self.assertFalse(self.client.get("/api/runtime",headers=admin_b).json()["paused"])
+        self.assertEqual(self.runtime(paused=False).status_code,200)
+        denied=self.client.post("/api/approvals/"+pending["id"],headers=self.admin,json={"approve":True}).json()
+        self.assertEqual(denied["status"],"denied")
+        self.assertEqual(self.read_status("after-resume"),"active")
+        self.assertTrue(any(e["event"]=="runtime.paused" for e in self.audit()))
+
+    def test_concurrent_workspace_admissions_cannot_exceed_limit(self):
+        self.assertEqual(self.runtime(action_limit=1).status_code,200)
+        other=self.client.post("/api/agents",headers=self.admin,json={"name":"Racing agent","grants":["customer.read"]}).json()
+        second={"Authorization":"Bearer "+other["token"]}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda pair:self.act("customer.read",pair[0],headers=pair[1]).status_code,
+                                  [("race-budget1",self.agent),("race-budget2",second)]))
+        self.assertEqual(sorted(results),[200,429])
+
+    def test_runtime_configuration_requires_admin_and_current_version(self):
+        state=self.client.get("/api/runtime",headers=self.admin).json()
+        body={"expected_version":state["version"],"paused":False,"action_limit":5,"chat_limit":2}
+        self.assertEqual(self.client.put("/api/runtime",headers=self.agent,json=body).status_code,401)
+        self.assertEqual(self.client.put("/api/runtime",headers=self.admin,json=body).status_code,200)
+        self.assertEqual(self.client.put("/api/runtime",headers=self.admin,json=body).status_code,409)
+
 if __name__=="__main__":
     unittest.main()
