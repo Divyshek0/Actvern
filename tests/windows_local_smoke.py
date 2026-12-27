@@ -31,11 +31,16 @@ with server():
     agent=call("/api/agents","POST",{"name":"Windows test agent","grants":["system.time"]},admin)
     data=call("/api/actions","POST",{"request_key":"windows-demo-001","action":"system.time"},{"Authorization":"Bearer "+agent["token"],"Content-Type":"application/json"})
     assert data["status"]=="executed"
+    runtime=call("/api/runtime",headers=admin)
+    paused=call("/api/runtime","PUT",{"expected_version":runtime["version"],"paused":True,"action_limit":33,"chat_limit":4},admin)
+    assert paused["paused"]
 with server():
     found=call("/api/workspaces")
     assert any(w["id"]==workspace["id"] for w in found)
     restored=call("/api/workspaces/"+workspace["id"]+"/recover","POST",{})
     admin={"Authorization":"Bearer "+restored["admin_token"],"Content-Type":"application/json"}
+    runtime=call("/api/runtime",headers=admin)
+    assert runtime["paused"] and runtime["action_limit"]==33 and runtime["chat_limit"]==4
     requests=call("/api/requests",headers=admin)
     assert any(r["id"]==data["id"] and r["status"]=="executed" for r in requests)
 print("Windows local persistence passed after two server launches; no credentials printed.")

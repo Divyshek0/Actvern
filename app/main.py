@@ -24,11 +24,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, FiniteFloat,
 from sqlalchemy import select, insert, update, and_, inspect, text
 
 from .policy import Decision, POLICY_VERSION, evaluate
-from .store import Store, workspaces, administrators, agents, customers, requests, audit_events, oidc_memberships
+from .store import Store, workspaces, administrators, agents, customers, requests, audit_events, oidc_memberships, SCHEMA_REVISION
 
 from .identity import OIDCConfig, OIDCVerifier
 from .model_adapter import ModelAdapter, SYSTEM
 from .local_management import current_policy, policy_identifier, seed_policy, mount_local_management
+from .runtime_controls import seed_runtime, current_runtime, admit, mount_runtime
 
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
@@ -148,7 +149,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             raise RuntimeError("Database not initialized; run the documented Alembic upgrade")
         with store.engine.connect() as connection:
             revision=connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        if revision!="0003_local_policy":
+        if revision!=SCHEMA_REVISION:
             store.close()
             raise RuntimeError("Database schema version mismatch; run the documented Alembic upgrade")
 
@@ -158,7 +159,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.5.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.6.0-demo", lifespan=lifespan)
     app.state.store = store
     model_slots = BoundedSemaphore(2)
 
@@ -285,6 +286,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             con.execute(insert(customers).values(workspace_id=workspace_id,id="demo-001",
                         name="Example Customer",status="active"))
             seed_policy(con,workspace_id,admin_id,at)
+            seed_runtime(con,workspace_id)
             audit(con,workspace_id,None,"workspace.created",admin_id,{},at)
         return {"id":workspace_id,"name":payload.name,"admin_token":token,
                 "admin_expires_at":utc_timestamp(expires)}
@@ -329,8 +331,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             audit(con,admin["workspace_id"],None,"agent.revoked",admin["id"],{"agent_id":agent_id},at)
         return {"status":"revoked"}
 
-    @app.post("/api/actions")
-    def request_action(payload: Action, authorization: str | None = Header(default=None)):
+    def execute_action(payload: Action, authorization: str | None, expected_runtime_epoch=None):
         with store.transaction() as con:
             at=current_time()
             agent=authenticate_agent(con,authorization,at)
@@ -345,13 +346,18 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                     raise HTTPException(409,"Idempotency key already used for another action")
                 return render(previous)
             policy=current_policy(con,workspace_id)
+            runtime=admit(con,workspace_id,current_time(),"action")
+            at=current_time()
+            if agent["expires_at"]<=at:raise HTTPException(401,"Agent credential expired")
+            if expected_runtime_epoch is not None and runtime["epoch"]!=expected_runtime_epoch:
+                raise HTTPException(423,"Model turn invalidated by emergency pause")
             decision=evaluate(payload.action,set(json.loads(agent["grants"])),json.loads(policy["rules"]))
             version=policy_identifier(policy)
             req_id=uuid4()
             status="pending" if decision==Decision.APPROVAL else "denied" if decision==Decision.DENY else "authorized"
             approval_expires_at=at+300 if decision==Decision.APPROVAL else None
             con.execute(insert(requests).values(id=req_id,workspace_id=workspace_id,agent_id=agent["id"],
-                        request_key=payload.request_key,credential_epoch=agent["credential_epoch"],action=payload.action,customer_id=payload.customer_id,
+                        request_key=payload.request_key,credential_epoch=agent["credential_epoch"],runtime_epoch=runtime["epoch"],action=payload.action,customer_id=payload.customer_id,
                         next_status=payload.next_status,tool_args=args,status=status,decision=decision,policy_version=version,
                         created_at=at,approval_expires_at=approval_expires_at))
             audit(con,workspace_id,req_id,"policy.evaluated",agent["id"],
@@ -360,6 +366,10 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             if decision==Decision.ALLOW:
                 execute_mock(con,row,at)
             return render(con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one())
+
+    @app.post("/api/actions")
+    def request_action(payload: Action, authorization: str | None = Header(default=None)):
+        return execute_action(payload,authorization)
 
     @app.post("/api/chat")
     def chat(payload:ChatInput, authorization:str|None=Header(default=None)):
@@ -371,6 +381,11 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                                 headers={"Retry-After":"5"})
         messages=[{"role":"system","content":SYSTEM},{"role":"user","content":payload.prompt}]
         try:
+            with store.transaction() as con:
+                agent=authenticate_agent(con,authorization,current_time())
+                runtime=admit(con,agent["workspace_id"],current_time(),"chat")
+                if agent["expires_at"]<=current_time():raise HTTPException(401,"Agent credential expired")
+                turn_epoch=runtime["epoch"]
             message=model_adapter.complete(messages,True)
             calls=message.get("tool_calls") or []
             if not isinstance(calls,list) or len(calls)>5:raise ValueError("Too many tool calls")
@@ -401,13 +416,18 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                         action_data["next_status"]=args["next_status"]
                     elif action=="math.calculate":action_data["tool_args"]=args
                     elif args:raise ValueError("Unexpected arguments")
-                    result=request_action(Action.model_validate(action_data),authorization)
+                    result=execute_action(Action.model_validate(action_data),authorization,turn_epoch)
                     safe={"id":result["id"],"action":result["action"],"status":result["status"],"decision":result["decision"],"result":result["result"]}
                     actions.append(safe)
                 except (ValueError,KeyError,ValidationError,HTTPException):
-                    safe={"status":"denied","reason":"Invalid or unauthorized tool request"}
+                    safe={"status":"denied","reason":"Invalid, unauthorized, paused or over-budget tool request"}
                     actions.append(safe)
                 messages.append({"role":"tool","tool_call_id":call["id"],"content":json.dumps(safe)})
+            with store.transaction() as con:
+                agent=authenticate_agent(con,authorization,current_time())
+                runtime=current_runtime(con,agent["workspace_id"])
+                if runtime["paused"] or runtime["epoch"]!=turn_epoch:
+                    return {"reply":"Model turn stopped by workspace emergency pause. Inspect recorded actions.","actions":actions}
             final=model_adapter.complete(messages,False)
             return {"reply":str(final.get("content") or ""),"actions":actions}
         except (httpx.HTTPError,ValueError,TypeError,KeyError,IndexError):
@@ -431,13 +451,14 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             row=con.execute(select(requests).where(scope).with_for_update()).mappings().one()
             if row["status"]!="pending": raise HTTPException(409,"Request not pending")
             policy=current_policy(con,workspace_id)
+            runtime=current_runtime(con,workspace_id)
             at=current_time()
-            permitted=(admin["expires_at"]>at and agent is not None and agent["active"] and agent["expires_at"]>at
+            permitted=(not runtime["paused"] and row["runtime_epoch"]==runtime["epoch"]) and (admin["expires_at"]>at and agent is not None and agent["active"] and agent["expires_at"]>at
                        and row["approval_expires_at"]>at and row["policy_version"]==policy_identifier(policy)
                        and row["credential_epoch"]==agent["credential_epoch"]
                        and evaluate(row["action"],set(json.loads(agent["grants"])),json.loads(policy["rules"]))==Decision.APPROVAL)
             if not payload.approve or not permitted:
-                reason="rejected" if not payload.approve else "expired" if row["approval_expires_at"]<=at else "authorization changed"
+                reason="rejected" if not payload.approve else "expired" if row["approval_expires_at"]<=at else "runtime paused or reset" if runtime["paused"] or row["runtime_epoch"]!=runtime["epoch"] else "authorization changed"
                 con.execute(update(requests).where(scope).values(status="denied"))
                 audit(con,workspace_id,request_id,"approval.denied",admin["id"],{"reason":reason},at)
             else:
@@ -461,6 +482,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             return [render(r) for r in con.execute(select(requests).where(requests.c.workspace_id==admin["workspace_id"])
                        .order_by(requests.c.created_at.desc(),requests.c.id).limit(200)).mappings()]
 
+    mount_runtime(app,store,authenticate_admin,current_time,audit)
     mount_local_management(app,store,authenticate_bootstrap,authenticate_admin,authenticate_agent,current_time,token_hash,audit,render,utc_timestamp)
     return app
 

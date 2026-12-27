@@ -98,7 +98,7 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(pending["status"],"pending")
         with self.app.state.store.engine.begin() as con:
             con.execute(text("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL)"))
-            con.execute(text("INSERT INTO alembic_version VALUES ('0003_local_policy')"))
+            con.execute(text("INSERT INTO alembic_version VALUES ('0004_runtime_controls')"))
         source = Path(self.temp.name)/"snapshot.sqlite3"
         destination = Path(self.temp.name)/"recovered.sqlite3"
         backup(self.db,source)
@@ -111,6 +111,7 @@ class ReliabilityTests(unittest.TestCase):
             fresh=recovered.post("/api/workspaces/"+ws["id"]+"/recover",headers=self.root).json()
             fresh_admin={"Authorization":"Bearer "+fresh["admin_token"]}
             self.assertEqual(recovered.get("/api/requests",headers=fresh_admin).json()[0]["status"],"denied")
+            self.assertTrue(recovered.get("/api/runtime",headers=fresh_admin).json()["paused"])
             self.assertTrue(any(e["event"]=="workspace.snapshot_recovered" for e in recovered.get("/api/audit",headers=fresh_admin).json()))
         self.assertEqual(len(self.client.get("/api/workspaces",headers=self.root).json()),2)
         with self.assertRaises(FileExistsError):restore(source,destination)

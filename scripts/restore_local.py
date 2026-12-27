@@ -7,6 +7,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from scripts.backup_local import backup
+from app.store import SCHEMA_REVISION
 
 def restore(source: Path, destination: Path):
     if not source.is_file():
@@ -25,12 +26,13 @@ def restore(source: Path, destination: Path):
             if con.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise ValueError("Snapshot contains broken relationships")
             tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not {"workspaces", "agents", "administrators", "oidc_memberships", "requests", "audit_events", "alembic_version"} <= tables:
+            if not {"workspaces", "agents", "administrators", "oidc_memberships", "requests", "audit_events", "alembic_version", "runtime_controls"} <= tables:
                 raise ValueError("Not a versioned Actvern database")
             revisions = con.execute("SELECT version_num FROM alembic_version").fetchall()
-            if len(revisions) != 1 or revisions[0][0] != "0003_local_policy":
+            if len(revisions) != 1 or revisions[0][0] != SCHEMA_REVISION:
                 raise ValueError("Snapshot schema does not match this release")
             with con:
+                con.execute("UPDATE runtime_controls SET paused=1, epoch=epoch+1, version=version+1")
                 con.execute("UPDATE agents SET active=0, credential_epoch=credential_epoch+1")
                 con.execute("UPDATE administrators SET active=0")
                 con.execute("UPDATE oidc_memberships SET active=0")
