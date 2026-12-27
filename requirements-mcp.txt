@@ -1,0 +1,2 @@
+# Optional integration bridge; keep to the tested 1.x SDK protocol API.
+mcp>=1.29,<2

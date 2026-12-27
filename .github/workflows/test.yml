@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt -r requirements-mcp.txt
       - run: python -m unittest discover -s tests -v
       - name: Verify migration consistency
         env:
@@ -43,7 +43,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt -r requirements-mcp.txt
       - run: alembic upgrade head
       - run: alembic check
       - run: python -m unittest discover -s tests -v
@@ -122,3 +122,11 @@ jobs:
           if ($first -ne $second) { throw "Bootstrap credential changed unexpectedly" }
           & .\.venv\Scripts\python.exe tests/windows_local_smoke.py
           if ($LASTEXITCODE -ne 0) { throw "Windows local smoke failed" }
+
+      - name: Verify real MCP stdio bridge on Windows
+        shell: pwsh
+        run: |
+          & .\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+          if ($LASTEXITCODE -ne 0) { throw "MCP dependencies failed" }
+          & .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_mcp_bridge.py -v
+          if ($LASTEXITCODE -ne 0) { throw "MCP stdio test failed" }

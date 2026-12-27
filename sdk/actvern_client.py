@@ -22,10 +22,12 @@ class ActvernClient:
         if next_status is not None:payload["next_status"]=next_status
         if tool_args is not None:payload["tool_args"]=tool_args
         return self._request("POST","/api/actions",json=payload)
+    def tools(self):
+        return self._request("GET","/api/agent/tools")
     def status(self,request_id):
         return self._request("GET","/api/actions/"+quote(request_id,safe=""))
     def chat(self,prompt):
-        return self._request("POST","/api/chat",json={"prompt":prompt})
+        return self._request("POST","/api/chat",json={"prompt":prompt},timeout=65)
     def close(self):
         self._client.close()
     def __enter__(self):return self

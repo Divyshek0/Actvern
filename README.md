@@ -232,3 +232,77 @@ Design references: [OWASP agentic tool misuse](https://genai.owasp.org/agentic-a
 [OWASP unbounded consumption](https://genai.owasp.org/llmrisk/llm102025-unbounded-consumption/),
 and [NIST AI RMF Core](https://airc.nist.gov/airmf-resources/airmf/5-sec-core/).
 These informed the design; they do not certify Actvern's security or compliance.
+
+### Phase 7: permission-aware tool discovery and local MCP integration
+
+Actvern's agent-scoped `GET /api/agent/tools` lists built-in executable tools
+that the current credential and workspace policy permit, including whether
+human approval is required. Paused workspaces advertise no executable tools.
+The backend enforces the current policy, expiry, quota and pause state on each
+request independently of discovery. Deletion is never advertised. The Python
+SDK supports `client.tools()`.
+
+Connect an MCP-compatible client using the official Python SDK's stdio transport
+(no additional listening port and no arbitrary shell/HTTP actions). Install
+optional dependencies from the cloned Actvern folder:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+```
+
+Create a scoped agent in the dashboard, copy its token privately, and configure
+your MCP client's subprocess command and environment. Example portable client
+configuration (replace the path and configure the token privately in your
+client's secret/environment settings; do not commit real tokens):
+
+```json
+{
+  "mcpServers": {
+    "actvern": {
+      "command": "C:/path/to/Actvern/.venv/Scripts/python.exe",
+      "args": ["-m", "sdk.mcp_bridge"],
+      "cwd": "C:/path/to/Actvern",
+      "env": {
+        "ACTVERN_LOCAL_URL": "http://127.0.0.1:8000",
+        "ACTVERN_AGENT_TOKEN": "<scoped-token>"
+      }
+    }
+  }
+}
+```
+
+Client configuration formats vary. The MCP process must run with the checkout
+on its Python import path. Use only trusted clients and private token storage;
+do not expose the bootstrap or administrator token to MCP. Use
+`customer_update` with a stable `request_key` and `next_status`; the result
+returns a pending request ID for dashboard approval, not an executed update.
+Use `action_status` to inspect that request after approval. The bridge
+re-discovers access before each invocation and never retries a side effect.
+This is an MCP integration for Actvern's fixed, synthetic/bounded tools, not a
+general-purpose third-party MCP proxy.
+
+The Audit dashboard now supports exact server-side filters by event type,
+request ID and actor ID. Cursor pagination fixes a sequence cutoff; newer sequence numbers do not shift
+older results. It is not a long-lived database transaction snapshot: concurrent
+late commits with lower sequence numbers may require a fresh search. Export visible JSON exports exactly
+the loaded rows, not the whole database. All queries remain workspace-scoped.
+
+References: [MCP tools specification](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+and [official Python SDK](https://github.com/modelcontextprotocol/python-sdk).
+
+#### Optional live provider verification
+
+After configuring your own model API key and model on the local backend, create
+a dedicated agent granted **only** `system.time`, set its token in
+`ACTVERN_AGENT_TOKEN`, and deliberately invoke a live model turn:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.verify_model --confirm-live-model
+```
+
+This checks that the model requested the permitted tool, that Actvern actually
+executed it, and that the request is retrievable through the agent-scoped API.
+It may incur provider charges; it never automatically retries. The automated
+suite uses synthetic credentials and mock provider responses, not a paid live
+model or real external OIDC service. Configure an actual identity provider
+using the existing README identity instructions to verify real sign-in.

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Literal
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import OperationalError, TimeoutError as DBTimeoutError, SQLAlchemyError
@@ -30,6 +30,7 @@ from .identity import OIDCConfig, OIDCVerifier
 from .model_adapter import ModelAdapter, SYSTEM
 from .local_management import current_policy, policy_identifier, seed_policy, mount_local_management
 from .runtime_controls import seed_runtime, current_runtime, admit, mount_runtime
+from .tool_catalog import catalog
 
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
@@ -159,7 +160,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.6.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.7.0-demo", lifespan=lifespan)
     app.state.store = store
     model_slots = BoundedSemaphore(2)
 
@@ -331,6 +332,17 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             audit(con,admin["workspace_id"],None,"agent.revoked",admin["id"],{"agent_id":agent_id},at)
         return {"status":"revoked"}
 
+    @app.get("/api/agent/tools")
+    def discover_tools(authorization:str|None=Header(default=None)):
+        with store.transaction() as con:
+            agent=authenticate_agent(con,authorization,current_time())
+            workspace=agent["workspace_id"]
+            policy=current_policy(con,workspace,lock=False)
+            runtime=current_runtime(con,workspace,lock=False)
+            return {"agent_id":agent["id"],"workspace_id":workspace,"paused":runtime["paused"],
+                    "policy_version":policy_identifier(policy),"grants":json.loads(agent["grants"]),
+                    "tools":catalog(json.loads(agent["grants"]),json.loads(policy["rules"]),runtime["paused"])}
+
     def execute_action(payload: Action, authorization: str | None, expected_runtime_epoch=None):
         with store.transaction() as con:
             at=current_time()
@@ -474,6 +486,30 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                              .order_by(audit_events.c.seq.desc()).limit(200)).mappings().all()
             return [{"seq":r["seq"],"request_id":r["request_id"],"event":r["event"],"actor":r["actor"],
                      "details":json.loads(r["details"]),"created_at":utc_timestamp(r["created_at"])} for r in rows]
+
+    @app.get("/api/audit/search")
+    def search_audit(authorization:str|None=Header(default=None),
+                     event:str|None=Query(default=None,min_length=1,max_length=48),
+                     request_id:str|None=Query(default=None,min_length=1,max_length=36),
+                     actor:str|None=Query(default=None,min_length=1,max_length=36),
+                     before:int|None=Query(default=None,ge=1,le=9223372036854775807),
+                     snapshot:int|None=Query(default=None,ge=0,le=9223372036854775807),
+                     limit:int=Query(default=50,ge=1,le=200)):
+        with store.transaction() as con:
+            admin=authenticate_admin(con,authorization,current_time())
+            scope=audit_events.c.workspace_id==admin["workspace_id"]
+            if snapshot is None:
+                snapshot=con.execute(select(audit_events.c.seq).where(scope).order_by(audit_events.c.seq.desc()).limit(1)).scalar() or 0
+            filters=[scope,audit_events.c.seq<=snapshot]
+            if before is not None:filters.append(audit_events.c.seq<before)
+            if event is not None:filters.append(audit_events.c.event==event)
+            if request_id is not None:filters.append(audit_events.c.request_id==request_id)
+            if actor is not None:filters.append(audit_events.c.actor==actor)
+            rows=con.execute(select(audit_events).where(*filters).order_by(audit_events.c.seq.desc()).limit(limit+1)).mappings().all()
+            page=rows[:limit]
+            return {"snapshot":snapshot,"next_before":page[-1]["seq"] if len(rows)>limit else None,
+                    "events":[{"seq":r["seq"],"request_id":r["request_id"],"event":r["event"],"actor":r["actor"],
+                                "details":json.loads(r["details"]),"created_at":utc_timestamp(r["created_at"])} for r in page]}
 
     @app.get("/api/requests")
     def list_requests(authorization: str | None = Header(default=None)):
