@@ -49,6 +49,31 @@ def safe_type(info, directory=False):
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= LIMIT
 
 
+@contextmanager
+def pin_windows_directory(path):
+    """Keep the provision or its private parent from being renamed during a call."""
+    import ctypes
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+    create.restype = w.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = (w.HANDLE,)
+    close.restype = w.BOOL
+    # FILE_LIST_DIRECTORY | READ_ATTRIBUTES, share read only, OPEN_EXISTING, BACKUP_SEMANTICS |
+    # OPEN_REPARSE_POINT. Refuse a conflicting open instead of falling back.
+    handle = create(str(path), 0x81, 1, None, 3, 0x02000000 | 0x00200000, None)
+    if handle == w.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not safe_type(path.lstat(), directory=True):
+            raise PermissionError("Unsupported directory")
+        yield
+    finally:
+        close(handle)
+
+
 @dataclass(frozen=True)
 class FileDemo:
     workspace: str
@@ -78,7 +103,9 @@ class FileDemo:
     def directory(self):
         self.check_root()
         if os.name == "nt":
-            yield None
+            with pin_windows_directory(self.root.parent), pin_windows_directory(self.root):
+                self.check_root()
+                yield None
             return
         fd = os.open(self.root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
         try:
@@ -109,6 +136,7 @@ class FileDemo:
                 before = os.stat(path, dir_fd=directory, follow_symlinks=False)
                 if not safe_type(before):
                     raise PermissionError("Unsupported file")
+            self.check_root()
             fd = os.open(path, flags, 0o600, dir_fd=directory)
             try:
                 self.check_root()
@@ -121,7 +149,9 @@ class FileDemo:
                         raise OSError("Incomplete write")
                     os.fsync(fd)
                     return {"created":True,"bytes":len(raw)}
-                if identity(before) != identity(opened):
+                current = os.stat(path, dir_fd=directory, follow_symlinks=False)
+                if (not safe_type(current) or identity(current) != identity(opened)
+                        or identity(before) != identity(opened)):
                     raise PermissionError("File changed")
                 raw = os.read(fd, LIMIT+1)
                 if len(raw)>LIMIT or len(raw)!=opened.st_size:

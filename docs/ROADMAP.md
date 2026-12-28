@@ -14,6 +14,8 @@ Goal: an open-source portfolio project with a possible future startup path, for 
 
 8. **Phase 12 — Disposable file workflow.** [Real local list, read and approved create](FILE_DEMO.md) exercise the gateway, SDK and stdio bridge. Keep the demo confined to temporary data while evaluating OS isolation and trustworthy external receipts.
 
+9. **Phase 13 — Observable operator walkthrough.** The [disposable dashboard](OPERATOR_DEMO.md) separates scripted or interactive proposals from a human decision and shows scoped verification. Unknown effects remain unresolved pending independent evidence.
+
 The current MCP bridge uses local stdio. Any future remote proxy should require per-client consent and authorization before forwarding calls.
 
 Product direction: finish Actvern Local before a separate registration/account and opt-in remote monitoring service. Local mode has no dependency on that future service.

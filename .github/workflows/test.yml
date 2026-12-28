@@ -82,6 +82,8 @@ jobs:
         working-directory: frontend
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
+      - name: Simulated operator decisions in disposable browser tests
+        run: python -m tests.operator_smoke
       - run: python tests/react_smoke.py
         env:
           ACTVERN_REACT_CAPTURE: /tmp/actvern-react-demo
