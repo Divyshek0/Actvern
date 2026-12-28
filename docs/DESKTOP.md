@@ -36,13 +36,15 @@ The builder runs the extracted or relocated package from a different working dir
 
 ## Platform targets and evidence
 
+The [Phase 15 PR run](https://github.com/Divyshek0/Actvern/actions/runs/52347247899) subsequently passed the relocated ZIP and native folder checks on Windows AMD64 and Ubuntu x86-64. The macOS job was cancelled, so the overall run did not pass. The table below records the earlier local checks separately.
+
 | Platform | Intended native entry | Verification before push |
 | --- | --- | --- |
 | Windows | dist/native/Actvern/Actvern.exe | Windows 11, Python 3.14, Tk 8.6. Source and relocated ZIP self-tests passed, including a separate extracted run using pythonw.exe without a console. No frozen executable tested. |
 | Linux | dist/native/Actvern/Actvern | Path selection tested. Ubuntu 24.04 CI configured with xvfb-run. No native run yet. |
 | macOS | dist/native/Actvern.app | Path selection tested. macos-15 CI configured for Apple Silicon. No native run or Intel coverage yet. |
 
-Local validation also passed the React build, 95 unittest cases including seven desktop tests, and both simulated Chrome decisions with request IDs, audit and gateway readback. The hidden smoke does not verify visual layout, clipboard integration, accessibility, OS prompts or real human interaction. No software was installed locally. PyInstaller was unavailable. The new GitHub Actions matrix will prepare Python 3.12, Node 22 and PyInstaller 6.16.0 on hosted runners after push, run the runtime and desktop tests, then build and exercise both package formats. No binaries are published.
+Local validation also passed the React build, 95 unittest cases including seven desktop tests, and both simulated Chrome decisions with request IDs, audit and gateway readback. The hidden smoke does not verify visual layout, clipboard integration, accessibility, OS prompts or real human interaction. No software was installed locally. PyInstaller was unavailable locally. The GitHub Actions matrix targets Python 3.12, Node 22 and PyInstaller 6.16.0 on hosted runners. It tests the runtime and desktop, then builds and exercises both package formats. No binaries are published.
 
 ## Choices and next gates
 
