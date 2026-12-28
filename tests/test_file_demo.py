@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import time
 from unittest.mock import patch
 
 import httpx
@@ -163,6 +164,52 @@ class FileTests(unittest.TestCase):
         self.assertTrue(self.path.is_file())
         self.assertEqual(self.sdk.reconcile(self.handle)["status"],"outcome_unknown")
         self.assertNotIn("private-canary",self.api.get("/api/audit",headers=self.admin).text)
+
+    def test_expiry_blocks_execution(self):
+        held = self.sdk.submit(self.handle)
+        with TestClient(create_app(self.db,self.root,files=self.files,clock=lambda: time.time()+301)) as later:
+            denied = later.post("/api/approvals/"+held["id"],headers=self.admin,json={"approve":True}).json()
+            self.assertEqual(denied["status"],"denied")
+            self.assertFalse(self.path.exists())
+            self.assertEqual(later.get("/api/audit",headers=self.admin).json()[0]["details"]["reason"],"expired")
+
+    def test_replace_during_open_cannot_redirect_create(self):
+        held = self.sdk.submit(self.handle)
+        original = os.open
+        attempted = []
+        def race(path,flags,*args,**kwargs):
+            if flags & os.O_CREAT and Path(path).name == self.path.name:
+                attempted.append(True)
+                try:
+                    self.files.root.rename(self.parent/"moved")
+                except PermissionError:
+                    self.assertEqual(os.name,"nt")
+                else:
+                    self.files.root.mkdir()
+            return original(path,flags,*args,**kwargs)
+        with patch("app.file_demo.os.open",race):
+            outcome = self.resolve(held["id"]).json()["status"]
+        self.assertEqual(attempted,[True])
+        if (self.parent/"moved").exists():
+            self.assertFalse(self.path.exists())
+            self.assertEqual(outcome,"outcome_unknown")
+        else:
+            self.assertEqual(outcome,"executed")
+
+    def test_replace_during_read_with_hardlink(self):
+        self.path.write_bytes(b"fixture")
+        outside = self.parent/"other.txt"
+        outside.write_bytes(b"unrelated-fixture")
+        original = os.open
+        def swap(path,flags,*args,**kwargs):
+            if Path(path).name == self.path.name:
+                self.path.unlink()
+                self.path.hardlink_to(outside)
+            return original(path,flags,*args,**kwargs)
+        with patch("app.file_demo.os.open",swap):
+            result = self.sdk.request("file.read",tool_args={"name":self.path.name})
+        self.assertEqual(result["status"],"denied")
+        self.assertIsNone(result["result"])
 
     def test_root_replaced_before_approval(self):
         rid = self.sdk.submit(self.handle)["id"]

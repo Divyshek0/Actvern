@@ -181,7 +181,7 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.12.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.13.0-demo", lifespan=lifespan)
     app.state.store = store
     evidence_signer=EvidenceSigner(admin_token)
     model_slots = BoundedSemaphore(2)

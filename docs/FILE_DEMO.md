@@ -2,6 +2,10 @@
 
 This experimental connector performs real filesystem operations. Use a private, local, disposable directory and synthetic text only. The standard launcher and environment factory leave it disabled. There is no directory picker, path environment variable, remote proxy or model tool for file operations.
 
+## Human review
+
+For a real operator decision use the [operator walkthrough](OPERATOR_DEMO.md). The older command below is a fixed scripted exercise and never participates in the human walkthrough.
+
 ## Run the example
 
 From the checkout with the existing Python environment activated, run each command separately.
@@ -40,7 +44,7 @@ Completed and uncertain records survive restart with the same database even with
 
 ## Limits and verification
 
-Use a trusted local filesystem with stable file IDs and exclusive creation. POSIX uses a directory descriptor and no-follow opens. Windows checks reparse attributes, identities and link counts, but path-based opens still permit races with a local process replacing ancestors or links. A concurrent observer can see a partial create. File fsync does not guarantee directory-entry durability after power loss. A directory allow-list provides no OS sandbox. Do not use untrusted writers, shared folders, network mounts, personal data or a production filesystem.
+Use a trusted local filesystem with stable file IDs and exclusive creation. POSIX uses a directory descriptor and no-follow opens. Windows opens and holds the provision and its private parent with directory-list access and read sharing during each call, rejecting conflicting handles. Reads recheck the current entry and open file identities. Windows still uses path-based opens and higher ancestors are trusted. POSIX descriptor-relative creation can leave an empty file in the original directory if that directory moves before the final identity check. A hostile local writer may still race metadata checks, change bytes in place or manipulate links. A concurrent observer can see a partial create. File fsync does not guarantee directory-entry durability after power loss. A directory allow-list provides no OS sandbox. Do not use untrusted writers, shared folders, network mounts, personal data or a production filesystem.
 
 Scoped request responses and private database backups can contain filenames, content, read results and pending bindings. Protect them accordingly. Audit events and evidence omit connector arguments, paths, content and system error strings. The existing export filters still echo operator input. Never use sensitive values as filters.
 
