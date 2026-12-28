@@ -12,6 +12,8 @@ Goal: an open-source portfolio project with a possible future startup path, for 
 
 7. **Phase 11 — Local failure and recovery exercises.** See the [validation guide](LOCAL_VALIDATION.md) for the offline lab, prepared SDK requests, mixed workloads and synthetic connector drill. Next, observe a developer completing a recovery unaided, measure longer workloads under controlled resource limits and review upgrade compatibility with a real schema change.
 
+8. **Phase 12 — Disposable file workflow.** [Real local list, read and approved create](FILE_DEMO.md) exercise the gateway, SDK and stdio bridge. Keep the demo confined to temporary data while evaluating OS isolation and trustworthy external receipts.
+
 The current MCP bridge uses local stdio. Any future remote proxy should require per-client consent and authorization before forwarding calls.
 
 Product direction: finish Actvern Local before a separate registration/account and opt-in remote monitoring service. Local mode has no dependency on that future service.

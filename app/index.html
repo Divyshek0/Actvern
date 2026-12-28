@@ -58,6 +58,7 @@ async function refresh(){
   $("requestList").replaceChildren();
   for(const r of requests){
     const row=el("div","","event"),desc=el("div","");desc.append(el("strong",r.action),el("small"," · "+r.customer_id+" · "+r.id.slice(0,8)));
+    if(r.action.startsWith("file."))desc.append(el("small"," · Disposable file · Untrusted parameters "+JSON.stringify(r.tool_args)));
     const side=el("div","");side.append(el("span",r.status,"badge "+r.status));
     if(r.status==="pending"){const a=el("button","Approve","confirm"),d=el("button","Deny","danger");a.onclick=()=>resolve(r.id,true);d.onclick=()=>resolve(r.id,false);const buttons=el("div","","row");buttons.append(a,d);side.append(buttons);}
     row.append(desc,side);$("requestList").append(row);

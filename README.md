@@ -4,6 +4,10 @@ An experimental, self-hostable governance and testing platform for AI agents, ai
 
 **Development status:** local proof of concept, with workspace isolation, local-first policy management and optional model/identity integration. Do not deploy publicly or use real customer data, production credentials or live tools. This is not a production security guarantee.
 
+## Phase 12 — Disposable file connector
+
+The [file walkthrough](docs/FILE_DEMO.md) adds real, opt-in list, read and approved create operations inside a new temporary directory. Run `python -m scripts.file_demo` to exercise rejection, or `python -m scripts.file_demo --approve-create` to approve the fixed example and verify readback. Ordinary launches leave file tools disabled. Use only synthetic disposable data. Private request records and backups can contain file contents.
+
 ## End-to-end demo
 
 For an offline walkthrough with disposable data, install the Python requirements

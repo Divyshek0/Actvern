@@ -38,7 +38,7 @@ def restore(source: Path, destination: Path):
                 con.execute("UPDATE agents SET active=0, credential_epoch=credential_epoch+1")
                 con.execute("UPDATE administrators SET active=0")
                 con.execute("UPDATE oidc_memberships SET active=0")
-                con.execute("UPDATE requests SET status='denied' WHERE status='pending'")
+                con.execute("UPDATE requests SET status='denied', result=NULL WHERE status='pending'")
                 con.execute("""INSERT INTO audit_events (workspace_id, request_id, event, actor, details, created_at)
                                SELECT id, NULL, 'workspace.snapshot_recovered', 'offline-recovery', ?, ? FROM workspaces""",
                             (json.dumps({"credentials_revoked":True,"pending_requests_denied":True}),int(time.time())))

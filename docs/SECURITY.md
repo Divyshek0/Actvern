@@ -1,6 +1,6 @@
 # Security boundaries of the workspace prototype
 
-Actvern handles only synthetic records and local mock actions. The gateway and tightly bounded tools execute in the same process. The optional model adapter sends submitted prompts and synthetic results to the configured model provider. Do not expose the app to the internet or connect production systems.
+Default launches use synthetic records and local mock actions. The optional [disposable file connector](FILE_DEMO.md) accesses real files inside one operator-provisioned temporary workspace. Its directory checks cannot contain a hostile local writer. The gateway and tightly bounded tools execute in the same process. The optional model adapter sends submitted prompts and synthetic results to the configured model provider. Do not expose the app to the internet or connect production systems.
 
 ## Current safeguards
 
@@ -16,7 +16,7 @@ Actvern handles only synthetic records and local mock actions. The gateway and t
 ## Phase 3 integration safeguards
 
 - The model adapter is disabled by default. Only server-side configuration supplies provider credentials; the dashboard does not store them. A bounded two-call tool loop routes known, validated tool calls through the gateway. The model cannot approve its own held actions.
-- Real UTC time and arithmetic are scoped tools; no arbitrary code execution, filesystem access, or external application mutations.
+- Real UTC time and arithmetic are scoped tools; the model adapter has no filesystem or arbitrary execution tools.
 - OIDC access-token verification uses an allowlisted RS256 algorithm, trusted JWKS, issuer, audience, expiry and a required API scope. Workspace memberships bind to issuer + subject, never to a self-asserted email address.
 - Actvern sessions are bounded by the external token expiry, and revoking a membership revokes its existing sessions. React uses authorization code + PKCE. OIDC configuration and a live provider security review are still required.
 
