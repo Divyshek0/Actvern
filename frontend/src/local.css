@@ -1,0 +1,25 @@
+main.localPanel {
+  max-width: 440px;
+  margin: 12vh auto;
+  padding: 28px;
+  border: 1px solid #d8dfe7;
+  background: white;
+  border-radius: 16px;
+  line-height: 1.55;
+}
+.localPanel input { width:100%; margin:8px 0 16px; letter-spacing:.15em }
+.localPanel [role=alert] { color:#982322 }
+.localStrip {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:12px;
+  padding:14px 18px;
+  background:#e3f4ed;
+  color:#154a40;
+  border-radius:12px;
+  font-size:13px;
+  line-height:1.6;
+  margin-bottom:20px;
+}

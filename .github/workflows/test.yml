@@ -84,6 +84,8 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - name: Simulated operator decisions in disposable browser tests
         run: python -m tests.operator_smoke
+      - name: Pair, reject, approve and stop in disposable local sessions
+        run: python -m tests.local_app_smoke
       - run: python tests/react_smoke.py
         env:
           ACTVERN_REACT_CAPTURE: /tmp/actvern-react-demo
@@ -169,3 +171,6 @@ jobs:
       - name: Exercise disposable files, Windows junctions and crash recovery
         shell: pwsh
         run: .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_file_demo.py -v
+      - name: Exercise disposable local runtime and profile guards
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe -m unittest tests.test_local_app -v
