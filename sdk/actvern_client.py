@@ -26,6 +26,13 @@ class ActvernClient:
         return self._request("GET","/api/agent/tools")
     def status(self,request_id):
         return self._request("GET","/api/actions/"+quote(request_id,safe=""))
+    def resume(self, request_id):
+        """Read a checkpoint once. Return None while held, or the terminal record."""
+        record = self.status(request_id)
+        if record["id"] != request_id or record["status"] not in {"executed", "denied", "pending"}:
+            raise ValueError("Unexpected gateway checkpoint")
+        return None if record["status"] == "pending" else record
+
     def chat(self,prompt):
         return self._request("POST","/api/chat",json={"prompt":prompt},timeout=65)
     def close(self):

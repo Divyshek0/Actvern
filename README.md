@@ -360,3 +360,59 @@ public fingerprint with older evidence.
 
 Design references: [Microsoft DPAPI](https://learn.microsoft.com/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 and [OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html).
+
+### Phase 9: validation and packaging
+
+The initial threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+It records the local trust boundaries, assets, and remaining exposures; it is
+not an independent review. A bounded benchmark measures the local gateway
+using only the harmless `system.time` tool. It creates audit rows, so use a
+disposable workspace and a dedicated agent granted only `system.time`:
+
+```powershell
+$env:ACTVERN_AGENT_TOKEN = "<dedicated-system-time-agent-token>"
+.\.venv\Scripts\python.exe -m scripts.benchmark_gateway --requests 60 --workers 4
+```
+
+The benchmark refuses agents with broader grants, limits each run to 100
+unique requests, and never retries. Results depend on the local machine and
+database and do not establish production capacity. Clean-install validation
+and workload results against disposable SQLite and PostgreSQL databases remain
+to be recorded.
+
+### Phase 10 — Policy regression checks and request traces
+
+Back up existing databases before upgrading. The Windows launcher migrates
+automatically. For an Alembic-managed database, set ACP_DATABASE_URL to that
+database and run `alembic upgrade head` (revision `0005_policy_cases`).
+For an unversioned development database, start with a fresh file and retain
+the original separately. Rebuild the dashboard after upgrading.
+
+1. In Policies, choose the allowed customer update status. With either status
+   enabled, the original approval requirement still applies. The API accepts
+   `update_status` as `active` or `inactive`. Omitting it preserves the
+   current restriction. Explicit JSON null clears it.
+2. Preview the draft. Each recent request shows the recorded decision and
+   explains both the current and proposed decision. Save a candidate as the
+   expected result only after reviewing it. Up to 100 saved cases per workspace
+   retain a reference to the immutable request and freeze whether the agent
+   had an active grant at save time. They survive changes to recent history.
+   Preview runs no tools. The dashboard requires preview before publication.
+   Failures are advisory and the API still supports direct versioned publishing.
+3. For a changed action, reject the original and submit a new request with a
+   fresh key. In an agent workflow, checkpoint the pending request ID. Call
+   `client.resume(request_id)` once per wake-up. A return value of `None`
+   means stay paused. Only continue with a result when the returned status is
+   `executed`. Handle `denied` as terminal. An expired hold may remain pending
+   until resolved. The caller owns checkpoint persistence and scheduling.
+4. In Audit, choose Trace to filter by request ID. New policy, approval and
+   execution events carry an outcome, policy version and per-step elapsed
+   milliseconds. Timing excludes human wait and network time. These local
+   events omit prompts, credentials, arguments and results. The separate
+   request record retains synthetic parameters for review. Requests rejected
+   before admission have no trace. No external telemetry is sent.
+
+Run the deterministic offline scenarios with
+`python -m unittest discover -s tests -p test_policy_scenarios.py -v`.
+The scripted model exercises gateway enforcement without measuring a real
+model's susceptibility to malicious instructions.

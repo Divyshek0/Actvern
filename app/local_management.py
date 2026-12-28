@@ -6,16 +6,17 @@ from collections import Counter
 from typing import Literal
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import and_, insert, select, update
+from sqlalchemy import and_, delete, func, insert, select, update
 
-from .policy import ACTIONS, POLICY_VERSION, baseline, evaluate, valid_rules
-from .store import workspaces, administrators, agents, requests, workspace_policies, policy_history
+from .policy import ACTIONS, POLICY_VERSION, baseline, explain, valid_rules
+from .store import workspaces, administrators, agents, requests, workspace_policies, policy_history, policy_cases
 
 ActionName=Literal["customer.read","customer.update","customer.delete","system.time","math.calculate"]
 RuleDecision=Literal["allow","approval_required","deny"]
 
 class PolicyCandidate(BaseModel):
     model_config=ConfigDict(extra="forbid")
+    update_status:Literal["active","inactive"]|None=None
     rules:dict[ActionName,RuleDecision]=Field(max_length=5)
     @model_validator(mode="after")
     def validate_floor(self):
@@ -25,6 +26,22 @@ class PolicyCandidate(BaseModel):
 
 class PolicyEdit(PolicyCandidate):
     expected_version:int=Field(ge=1)
+
+class SavedCase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected: RuleDecision
+
+
+def compare(row, granted, policy, payload):
+    status = policy["update_status"]
+    candidate_status = payload.update_status if "update_status" in payload.model_fields_set else status
+    args = row["action"], granted
+    before, why = explain(*args, json.loads(policy["rules"]), row["next_status"], status)
+    after, reason = explain(*args, payload.rules, row["next_status"], candidate_status)
+    return {"request_id": row["id"], "action": row["action"], "next_status": row["next_status"],
+            "recorded_decision": row["decision"], "current_decision": before, "current_reason": why,
+            "candidate_decision": after, "candidate_reason": reason, "changed": before != after}
+
 
 class RotateInput(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -46,7 +63,7 @@ def seed_policy(con,workspace_id,actor,at):
 
 def mount_local_management(app,store,authenticate_bootstrap,authenticate_admin,authenticate_agent,clock,digest,audit,render,utc_timestamp):
     def describe(row):
-        return {"version":row["version"],"policy_version":policy_identifier(row),"rules":json.loads(row["rules"]),"baseline":{k:baseline(k) for k in sorted(ACTIONS)},"updated_at":utc_timestamp(row["updated_at"])}
+        return {"update_status":row["update_status"],"version":row["version"],"policy_version":policy_identifier(row),"rules":json.loads(row["rules"]),"baseline":{k:baseline(k) for k in sorted(ACTIONS)},"updated_at":utc_timestamp(row["updated_at"])}
     @app.get("/api/workspaces")
     def workspace_list(authorization:str|None=Header(default=None)):
         authenticate_bootstrap(authorization)
@@ -101,7 +118,7 @@ def mount_local_management(app,store,authenticate_bootstrap,authenticate_admin,a
         with store.transaction() as con:
             admin=authenticate_admin(con,authorization,clock())
             rows=con.execute(select(policy_history).where(policy_history.c.workspace_id==admin["workspace_id"]).order_by(policy_history.c.version.desc()).limit(100)).mappings()
-            return [{"version":r["version"],"rules":json.loads(r["rules"]),"actor":r["actor"],"created_at":utc_timestamp(r["created_at"])} for r in rows]
+            return [{"update_status":r["update_status"],"version":r["version"],"rules":json.loads(r["rules"]),"actor":r["actor"],"created_at":utc_timestamp(r["created_at"])} for r in rows]
 
     @app.put("/api/policies")
     def update_policy(payload:PolicyEdit,authorization:str|None=Header(default=None)):
@@ -109,11 +126,49 @@ def mount_local_management(app,store,authenticate_bootstrap,authenticate_admin,a
             at=clock();admin=authenticate_admin(con,authorization,at);workspace=admin["workspace_id"]
             row=current_policy(con,workspace)
             if row["version"]!=payload.expected_version:raise HTTPException(409,"Policy changed; refresh before publishing")
+            status=payload.update_status if "update_status" in payload.model_fields_set else row["update_status"]
             version=row["version"]+1;rules=json.dumps(payload.rules,sort_keys=True)
-            con.execute(update(workspace_policies).where(workspace_policies.c.workspace_id==workspace).values(version=version,rules=rules,updated_at=at))
-            con.execute(insert(policy_history).values(workspace_id=workspace,version=version,rules=rules,actor=admin["id"],created_at=at))
+            con.execute(update(workspace_policies).where(workspace_policies.c.workspace_id==workspace).values(version=version,update_status=status,rules=rules,updated_at=at))
+            con.execute(insert(policy_history).values(workspace_id=workspace,version=version,update_status=status,rules=rules,actor=admin["id"],created_at=at))
             audit(con,workspace,None,"policy.published",admin["id"],{"version":version},at)
             return describe(current_policy(con,workspace,lock=False))
+
+    @app.put("/api/policies/cases/{request_id}")
+    def save_case(request_id:str, payload:SavedCase, authorization:str|None=Header(default=None)):
+        with store.transaction() as con:
+            at = clock()
+            admin = authenticate_admin(con, authorization, at)
+            workspace = admin["workspace_id"]
+            current_policy(con, workspace)  # serialize the per-workspace limit
+            row = con.execute(select(requests.c.action, agents.c.active, agents.c.grants, agents.c.expires_at)
+                .select_from(requests.join(agents)).where(requests.c.workspace_id == workspace,
+                    requests.c.id == request_id)).mappings().first()
+            if not row:
+                raise HTTPException(404, "Request not found")
+            scope = policy_cases.c.workspace_id == workspace
+            saved = con.execute(update(policy_cases).where(scope, policy_cases.c.request_id == request_id)
+                                .values(expected=payload.expected))
+            if not saved.rowcount:
+                if con.scalar(select(func.count()).select_from(policy_cases).where(scope)) >= 100:
+                    raise HTTPException(409, "Remove a saved case first (limit 100)")
+                granted = row["active"] and row["expires_at"] > at and row["action"] in json.loads(row["grants"])
+                con.execute(insert(policy_cases).values(workspace_id=workspace, request_id=request_id,
+                                                        expected=payload.expected, granted=granted))
+            audit(con, workspace, request_id, "policy.case_saved", admin["id"], {"expected":payload.expected}, at)
+            return {"saved": True}
+
+    @app.delete("/api/policies/cases/{request_id}")
+    def remove_case(request_id:str, authorization:str|None=Header(default=None)):
+        with store.transaction() as con:
+            admin = authenticate_admin(con, authorization, clock())
+            workspace = admin["workspace_id"]
+            current_policy(con, workspace)
+            removed = con.execute(delete(policy_cases).where(policy_cases.c.workspace_id == workspace,
+                                                            policy_cases.c.request_id == request_id))
+            if not removed.rowcount:
+                raise HTTPException(404, "Case not found")
+            audit(con, workspace, request_id, "policy.case_removed", admin["id"], {}, clock())
+            return {"saved": False}
 
     @app.post("/api/policies/preview")
     def preview_policy(payload:PolicyCandidate,authorization:str|None=Header(default=None)):
@@ -121,14 +176,22 @@ def mount_local_management(app,store,authenticate_bootstrap,authenticate_admin,a
         with store.transaction() as con:
             at=clock();admin=authenticate_admin(con,authorization,at);workspace=admin["workspace_id"]
             policy=current_policy(con,workspace,lock=False)
-            rows=con.execute(select(requests.c.id,requests.c.action,requests.c.decision,requests.c.policy_version,agents.c.grants,agents.c.active,agents.c.expires_at)
+            rows=con.execute(select(requests.c.id,requests.c.action,requests.c.decision,requests.c.next_status,agents.c.grants,agents.c.active,agents.c.expires_at)
                 .select_from(requests.join(agents,and_(requests.c.agent_id==agents.c.id,requests.c.workspace_id==agents.c.workspace_id)))
                 .where(requests.c.workspace_id==workspace).order_by(requests.c.created_at.desc(),requests.c.id).limit(100)).mappings().all()
             samples=[];current=Counter();candidate=Counter()
             for row in rows:
                 granted=set(json.loads(row["grants"])) if row["active"] and row["expires_at"]>at else set()
-                before=evaluate(row["action"],granted,json.loads(policy["rules"]))
-                after=evaluate(row["action"],granted,payload.rules)
-                current[before]+=1;candidate[after]+=1
-                samples.append({"request_id":row["id"],"action":row["action"],"recorded_decision":row["decision"],"current_decision":before,"candidate_decision":after,"changed":before!=after})
-            return {"current_version":policy["version"],"samples":len(samples),"changed":sum(r["changed"] for r in samples),"current":dict(current),"candidate":dict(candidate),"requests":samples,"executed_tools":0}
+                sample = compare(row, granted, policy, payload)
+                current[sample["current_decision"]] += 1
+                candidate[sample["candidate_decision"]] += 1
+                samples.append(sample)
+            cases = []
+            saved = con.execute(select(requests.c.id, requests.c.action, requests.c.next_status,
+                    requests.c.decision, policy_cases.c.expected, policy_cases.c.granted)
+                .select_from(policy_cases.join(requests)).where(policy_cases.c.workspace_id == workspace)
+                .order_by(requests.c.id).limit(100)).mappings()
+            for row in saved:
+                sample = compare(row, {row["action"]} if row["granted"] else set(), policy, payload)
+                cases.append({**sample, "expected":row["expected"], "passed":sample["candidate_decision"] == row["expected"]})
+            return {"cases":cases,"current_version":policy["version"],"samples":len(samples),"changed":sum(r["changed"] for r in samples),"current":dict(current),"candidate":dict(candidate),"requests":samples,"executed_tools":0}

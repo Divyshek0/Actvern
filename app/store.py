@@ -7,7 +7,7 @@ from sqlalchemy import (
     Integer, MetaData, String, Table, Text, UniqueConstraint, create_engine, event, inspect, false as sa_false
 )
 
-SCHEMA_REVISION = "0004_runtime_controls"
+SCHEMA_REVISION = "0005_policy_cases"
 metadata = MetaData()
 workspaces = Table(
     "workspaces", metadata,
@@ -30,13 +30,21 @@ workspace_policies=Table(
     "workspace_policies",metadata,
     Column("workspace_id",String(36),ForeignKey("workspaces.id"),primary_key=True),
     Column("version",Integer,nullable=False),
-    Column("rules",Text,nullable=False),Column("updated_at",BigInteger,nullable=False),
+    Column("update_status",String(8)), Column("rules",Text,nullable=False),Column("updated_at",BigInteger,nullable=False),
+)
+policy_cases=Table(
+    "policy_cases", metadata,
+    Column("workspace_id",String(36),primary_key=True),
+    Column("request_id",String(36),primary_key=True),
+    Column("granted",Boolean,nullable=False),
+    Column("expected",String(24),nullable=False),
+    ForeignKeyConstraint(["workspace_id","request_id"],["requests.workspace_id","requests.id"],name="fk_case_request"),
 )
 policy_history=Table(
     "policy_history",metadata,
     Column("workspace_id",String(36),ForeignKey("workspaces.id"),primary_key=True),
     Column("version",Integer,primary_key=True),
-    Column("rules",Text,nullable=False),Column("actor",String(36),nullable=False),
+    Column("update_status",String(8)), Column("rules",Text,nullable=False),Column("actor",String(36),nullable=False),
     Column("created_at",BigInteger,nullable=False),
 )
 oidc_memberships = Table(
@@ -141,6 +149,9 @@ class Store:
         if initialize and schema.has_table("requests") and ("runtime_epoch" not in {c["name"] for c in schema.get_columns("requests")} or not schema.has_table("runtime_controls")):
             self.engine.dispose()
             raise RuntimeError("Older local database detected. Back up and apply Alembic upgrade before starting.")
+        if initialize and schema.has_table("workspace_policies") and "update_status" not in {c["name"] for c in schema.get_columns("workspace_policies")}:
+            self.engine.dispose()
+            raise RuntimeError("Back up and apply Alembic upgrade before starting.")
         if initialize:
             metadata.create_all(self.engine)
 

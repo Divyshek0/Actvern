@@ -7,7 +7,7 @@ NAME_TO_ACTION = {
     "customer_read":"customer.read", "customer_update":"customer.update",
     "system_time":"system.time", "math_calculate":"math.calculate",
 }
-def catalog(grants, rules, paused):
+def catalog(grants, rules, paused, update_status=None):
     if paused:
         return []
     entries=[]
@@ -24,6 +24,8 @@ def catalog(grants, rules, paused):
         schema["properties"]["request_key"]={"type":"string","minLength":8,"maxLength":100,
                                                "description":"Stable idempotency key for this logical request"}
         if action=="customer.update":
+            if update_status is not None:
+                schema["properties"]["next_status"]["enum"] = [update_status]
             schema.setdefault("required",[]).append("request_key")
         if action=="math.calculate":
             for key in ("left","right"):
