@@ -18,6 +18,8 @@ Goal: an open-source portfolio project with a possible future startup path, for 
 
 10. **Phase 14 — Foreground local app preview.** [Actvern Local](LOCAL_APP.md) pairs a browser to a synthetic SQLite workspace. Next, verify native lifecycle and permissions across OS versions before assessing signed per-platform bundles.
 
+11. **Phase 15 — Desktop preview.** The [native launcher and package builder](DESKTOP.md) reuse the disposable local runtime. Verify the new macOS, Linux and Windows builds before distribution and signing work.
+
 The current MCP bridge uses local stdio. Any future remote proxy should require per-client consent and authorization before forwarding calls.
 
 Product direction: finish Actvern Local before a separate registration/account and opt-in remote monitoring service. Local mode has no dependency on that future service.
