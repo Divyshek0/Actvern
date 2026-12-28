@@ -5,7 +5,7 @@ from app.store import make_engine, metadata
 
 if context.is_offline_mode():
     raise RuntimeError("Use online schema migration against an explicitly configured database")
-url = os.environ["ACP_DATABASE_URL"]
+url = context.config.attributes.get("local_database") or os.environ["ACP_DATABASE_URL"]
 engine=make_engine(url)
 try:
     with engine.connect() as connection:

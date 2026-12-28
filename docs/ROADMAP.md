@@ -16,6 +16,8 @@ Goal: an open-source portfolio project with a possible future startup path, for 
 
 9. **Phase 13 — Observable operator walkthrough.** The [disposable dashboard](OPERATOR_DEMO.md) separates scripted or interactive proposals from a human decision and shows scoped verification. Unknown effects remain unresolved pending independent evidence.
 
+10. **Phase 14 — Foreground local app preview.** [Actvern Local](LOCAL_APP.md) pairs a browser to a synthetic SQLite workspace. Next, verify native lifecycle and permissions across OS versions before assessing signed per-platform bundles.
+
 The current MCP bridge uses local stdio. Any future remote proxy should require per-client consent and authorization before forwarding calls.
 
 Product direction: finish Actvern Local before a separate registration/account and opt-in remote monitoring service. Local mode has no dependency on that future service.
