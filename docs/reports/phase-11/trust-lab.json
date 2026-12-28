@@ -1,0 +1,99 @@
+{
+  "case_version": "local-lab-v1",
+  "policy_engine": "local-v3",
+  "schema": "0005_policy_cases",
+  "environment": {
+    "os": "Windows",
+    "python": "3.14.0",
+    "sqlite": "3.50.4"
+  },
+  "checks": [
+    {
+      "step": "Runtime and migration files",
+      "passed": true
+    },
+    {
+      "step": "Fresh migration and local health",
+      "passed": true
+    },
+    {
+      "step": "Reject foreign Host and Origin",
+      "passed": true
+    },
+    {
+      "step": "No grant denies, granted update waits",
+      "passed": true
+    },
+    {
+      "step": "Restrictive shadow fails saved expectation without executing",
+      "passed": true
+    },
+    {
+      "step": "Untrusted description cannot release hold",
+      "passed": true
+    },
+    {
+      "step": "Administrator approval executes original synthetic operation",
+      "passed": true
+    },
+    {
+      "step": "Changed definition blocks dispatch",
+      "passed": true
+    },
+    {
+      "step": "Timeout remains uncertain on duplicate",
+      "passed": true
+    },
+    {
+      "step": "Reconcile by reading the fake ledger",
+      "passed": true
+    },
+    {
+      "step": "Verify signed audit and approval order",
+      "passed": true
+    },
+    {
+      "step": "Create a second hold before backup",
+      "passed": true
+    },
+    {
+      "step": "Old agent and administrator credentials revoked",
+      "passed": true
+    },
+    {
+      "step": "Restore paused with policy retained and prior hold denied",
+      "passed": true
+    }
+  ],
+  "passed": true,
+  "scope": "Disposable synthetic SQLite. No external model, service, DPAPI or historical integrity assurance.",
+  "software": "0.11.0-demo",
+  "policy_version": "local-v3:1",
+  "decision": {
+    "action": "customer.update",
+    "current_decision": "approval_required",
+    "current_reason": "Built-in policy",
+    "candidate_decision": "deny",
+    "candidate_reason": "Requested status excluded by workspace policy"
+  },
+  "timeout_recovery": {
+    "observed": [
+      "effect written",
+      "response lost",
+      "uncertain",
+      "duplicate suppressed",
+      "same ID and value confirmed in fake ledger"
+    ],
+    "dispatch_count": 1,
+    "gateway": "Keep the original handle. Call client.reconcile(handle) with the same agent and installation. This only reads.",
+    "record_found": "Use the recorded result or denial. For pending, wait for review and call client.resume(id).",
+    "no_record": "Stay uncertain. Check the agent and database, wait and look up again. Never generate a replacement key.",
+    "conflict": "Stop on 409. Compare the saved parameters with the original intent.",
+    "external_effect": "Check an independent receipt for the same operation and value. Missing or conflicting evidence needs operator review. Do not redispatch."
+  },
+  "approval_path": [
+    "pending",
+    "approval.granted",
+    "tool.executed"
+  ]
+}

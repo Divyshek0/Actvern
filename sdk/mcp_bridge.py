@@ -12,7 +12,7 @@ from jsonschema import validate, ValidationError
 from mcp import types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from sdk.actvern_client import ActvernClient
+from sdk.actvern_client import ActvernClient, retry_after
 
 STATUS_SCHEMA={"type":"object","properties":{"request_id":{"type":"string","minLength":36,"maxLength":36}},
                "required":["request_id"],"additionalProperties":False}
@@ -25,9 +25,16 @@ def result(payload, *, error=False):
 
 def safe_failure(exc):
     status=exc.response.status_code if isinstance(exc,httpx.HTTPStatusError) else None
+    if status == 429:
+        payload = {"status":"error", "http_status":429, "reason":"rate_limited",
+                   "message":"Request throttled. Wait before trying again."}
+        delay = retry_after(exc.response)
+        if delay is not None:
+            payload["retry_after_seconds"] = delay
+        return result(payload, error=True)
     messages={401:"Agent credential invalid, expired or revoked",403:"Access forbidden",
               404:"Request not found in this agent's scope",409:"Idempotency conflict; verify the previous result",
-              422:"Invalid tool arguments",423:"Workspace execution paused",429:"Usage budget exhausted"}
+              422:"Invalid tool arguments",423:"Workspace execution paused"}
     return result({"status":"error","http_status":status,"message":messages.get(status,"Actvern unavailable; inspect request status before retrying")},error=True)
 
 def build_server(client):

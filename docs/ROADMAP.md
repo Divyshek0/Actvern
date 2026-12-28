@@ -10,6 +10,8 @@ Goal: an open-source portfolio project with a possible future startup path, for 
 
 6. **Phase 10 — Policy regression checks and request traces.** Saved cases, status restrictions, decision explanations, SDK checkpoint lookup, local audit timings and offline scenarios are implemented. Next steps include broader parameter coverage and framework-specific checkpoint adapters.
 
+7. **Phase 11 — Local failure and recovery exercises.** See the [validation guide](LOCAL_VALIDATION.md) for the offline lab, prepared SDK requests, mixed workloads and synthetic connector drill. Next, observe a developer completing a recovery unaided, measure longer workloads under controlled resource limits and review upgrade compatibility with a real schema change.
+
 The current MCP bridge uses local stdio. Any future remote proxy should require per-client consent and authorization before forwarding calls.
 
 Product direction: finish Actvern Local before a separate registration/account and opt-in remote monitoring service. Local mode has no dependency on that future service.

@@ -140,6 +140,12 @@ class Store:
         if schema.has_table("agents") and "workspace_id" not in {c["name"] for c in schema.get_columns("agents")}:
             self.engine.dispose()
             raise RuntimeError("Legacy v1 demo database detected; use a new v2 database. No existing data was changed.")
+        if initialize and schema.has_table("alembic_version"):
+            with self.engine.connect() as con:
+                revisions = con.exec_driver_sql("SELECT version_num FROM alembic_version").scalars().all()
+            if revisions != [SCHEMA_REVISION] or not set(metadata.tables).issubset(schema.get_table_names()):
+                self.engine.dispose()
+                raise RuntimeError("Incomplete or incompatible migration. Check the backup and Alembic revision.")
         if initialize and schema.has_table("requests") and "tool_args" not in {c["name"] for c in schema.get_columns("requests")}:
             self.engine.dispose()
             raise RuntimeError("Older demo schema detected. Use a fresh v3 SQLite file or apply the documented migration on PostgreSQL.")
