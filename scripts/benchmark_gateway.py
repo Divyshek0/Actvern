@@ -1,4 +1,4 @@
-"""Bounded local gateway benchmark using only the harmless system.time tool.
+"""Bounded local benchmark. Default mode uses only system.time. Mixed mode uses disposable data.
 
 The run creates audit records. Use a disposable workspace and a dedicated
 agent granted only system.time. No request is automatically retried.
@@ -36,6 +36,7 @@ def one_request(token, origin, run_id, number):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mixed", choices=["sqlite","postgres"], help="Use temporary in-process gateways and independent worker processes")
     parser.add_argument("--requests", type=int, default=60,
                         help="number of unique harmless requests (1-100; default: 60)")
     parser.add_argument("--workers", type=int, default=4,
@@ -44,6 +45,19 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.requests <= 100 or not 1 <= args.workers <= 20:
         parser.error("--requests must be 1-100 and --workers must be 1-20")
+
+    if args.mixed:
+        if not 2 <= args.workers <= 4 or args.requests < 8:
+            parser.error("mixed runs require 2-4 processes and 8-100 unique requests")
+        import json
+        from scripts.mixed_workload import run
+        try:
+            report = run(args.mixed, args.workers, args.requests)
+        except Exception as exc:
+            print("Mixed run failed:", type(exc).__name__, "Check local test database access and worker setup.", file=sys.stderr)
+            return 1
+        print(json.dumps(report, indent=2))
+        return int(not report["passed"])
 
     token = os.environ.get("ACTVERN_AGENT_TOKEN", "")
     if not token:

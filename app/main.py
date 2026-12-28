@@ -17,8 +17,9 @@ from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy.exc import OperationalError, TimeoutError as DBTimeoutError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as DBTimeoutError, SQLAlchemyError
 from .request_guard import RequestGuard
+from .compatibility import validate_saved
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator, FiniteFloat, ValidationError
 from sqlalchemy import select, insert, update, and_, inspect, text
@@ -161,13 +162,20 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             store.close()
             raise RuntimeError("Database schema version mismatch; run the documented Alembic upgrade")
 
+    try:
+        with store.engine.connect() as connection:
+            validate_saved(connection, Action)
+    except Exception:
+        store.close()
+        raise
+
     @asynccontextmanager
     async def lifespan(_):
         yield
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.10.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.11.0-demo", lifespan=lifespan)
     app.state.store = store
     evidence_signer=EvidenceSigner(admin_token)
     model_slots = BoundedSemaphore(2)
@@ -177,8 +185,14 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
     @app.exception_handler(RequestValidationError)
     async def invalid_payload(_request, exc):
         # Validation errors must not echo credentials, prompt contents or raw inputs.
-        return JSONResponse({"detail": [{"loc": list(e["loc"]), "type": e["type"]}
+        return JSONResponse({"detail": [{"loc": list(e["loc"][:1]), "type": e["type"]}
                                          for e in exc.errors()]}, status_code=422)
+
+    @app.exception_handler(DBAPIError)
+    async def transaction_error(request, exc):
+        if getattr(exc.orig, "sqlstate", None) in {"40001", "40P01"}:
+            return await unavailable_database(request, exc)
+        return JSONResponse({"detail":"Database operation failed. Inspect status before retrying."}, status_code=500)
 
     @app.exception_handler(OperationalError)
     @app.exception_handler(DBTimeoutError)
@@ -351,19 +365,32 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                     "policy_version":policy_identifier(policy),"grants":json.loads(agent["grants"]),
                     "tools":catalog(json.loads(agent["grants"]),json.loads(policy["rules"]),runtime["paused"],policy["update_status"])}
 
+    def find_intent(con, agent, payload):
+        previous = con.execute(select(requests).where(
+            requests.c.workspace_id == agent["workspace_id"], requests.c.agent_id == agent["id"],
+            requests.c.request_key == payload.request_key)).mappings().first()
+        args = json.dumps(payload.tool_args.model_dump(), sort_keys=True) if payload.tool_args else None
+        if previous and (previous["action"], previous["customer_id"], previous["next_status"], previous["tool_args"]) != (
+                payload.action, payload.customer_id, payload.next_status, args):
+            raise HTTPException(409, "Idempotency key already used for another action")
+        return previous, args
+
+    @app.post("/api/actions/lookup")
+    def lookup_action(payload:Action, authorization:str|None=Header(default=None)):
+        """Read only. Keep the key and parameters out of URLs and access logs."""
+        with store.transaction() as con:
+            agent = authenticate_agent(con, authorization, current_time())
+            previous, _ = find_intent(con, agent, payload)
+            return {"record": render(previous) if previous else None}
+
     def execute_action(payload: Action, authorization: str | None, expected_runtime_epoch=None):
         with store.transaction() as con:
             at=current_time()
             agent=authenticate_agent(con,authorization,at)
             at=current_time()
             workspace_id=agent["workspace_id"]
-            previous=con.execute(select(requests).where(and_(
-                requests.c.workspace_id==workspace_id,requests.c.agent_id==agent["id"],
-                requests.c.request_key==payload.request_key))).mappings().first()
-            args=json.dumps(payload.tool_args.model_dump(),sort_keys=True) if payload.tool_args else None
+            previous, args = find_intent(con, agent, payload)
             if previous:
-                if (previous["action"],previous["customer_id"],previous["next_status"],previous["tool_args"])!=(payload.action,payload.customer_id,payload.next_status,args):
-                    raise HTTPException(409,"Idempotency key already used for another action")
                 return render(previous)
             policy=current_policy(con,workspace_id)
             runtime=admit(con,workspace_id,current_time(),"action")

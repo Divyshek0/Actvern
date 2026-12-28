@@ -6,6 +6,12 @@ An experimental, self-hostable governance and testing platform for AI agents, ai
 
 ## End-to-end demo
 
+For an offline walkthrough with disposable data, install the Python requirements
+and run `python -m scripts.trust_lab` from the checkout root. It reports policy
+decisions, approval, simulated timeout reconciliation, evidence verification
+and a paused recovery drill. See the [local validation guide](docs/LOCAL_VALIDATION.md)
+for the Phase 11 SDK, mixed workloads, preflight checks and privacy inventory.
+
 1. The bootstrap administrator creates an isolated demo workspace; Actvern issues a workspace administrator credential once.
 2. A workspace administrator registers an agent with limited grants and a time-to-live.
 3. The agent requests a synthetic customer operation:

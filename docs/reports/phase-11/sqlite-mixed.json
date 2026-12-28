@@ -1,0 +1,48 @@
+{
+  "passed": true,
+  "backend": "sqlite",
+  "db_version": [
+    3,
+    50,
+    4
+  ],
+  "app": "0.11.0-demo",
+  "schema": "0005_policy_cases",
+  "python": "3.14.0",
+  "os": "Windows 11",
+  "logical_cpus": 12,
+  "process_limit": 4,
+  "unique_load_limit": 100,
+  "per_process_concurrency": 1,
+  "processes": 2,
+  "workspaces": 2,
+  "agents_per_workspace": 1,
+  "minute_cap": 8,
+  "unique_load": 24,
+  "calls": 32,
+  "elapsed_s": 0.60826,
+  "calls_per_s": 52.61,
+  "latency_ms": {
+    "p50": 26.83,
+    "p95": 71.609,
+    "p99": 110.358
+  },
+  "responses": {
+    "duplicate/200": 4,
+    "approval/409": 2,
+    "approval/200": 2,
+    "system.time/200": 7,
+    "customer.delete/200": 5,
+    "customer.delete/429": 7,
+    "system.time/429": 5
+  },
+  "retry_after_seconds": {
+    "40": 12
+  },
+  "unexpected": 0,
+  "workspace_checks": [
+    true,
+    true
+  ],
+  "scope": "ASGI TestClient, one frozen minute, includes rejected calls and synchronization, excludes setup and HTTP transport"
+}

@@ -7,7 +7,9 @@ import time
 from contextlib import closing
 from pathlib import Path
 from scripts.backup_local import backup
-from app.store import SCHEMA_REVISION
+from app.store import SCHEMA_REVISION, make_engine
+from app.compatibility import validate_saved
+from app.main import Action
 
 def restore(source: Path, destination: Path):
     if not source.is_file():
@@ -26,7 +28,7 @@ def restore(source: Path, destination: Path):
             if con.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise ValueError("Snapshot contains broken relationships")
             tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not {"workspaces", "agents", "administrators", "oidc_memberships", "requests", "audit_events", "alembic_version", "runtime_controls"} <= tables:
+            if not {"workspaces", "agents", "administrators", "oidc_memberships", "requests", "audit_events", "alembic_version", "runtime_controls", "policy_cases", "workspace_policies", "policy_history"} <= tables:
                 raise ValueError("Not a versioned Actvern database")
             revisions = con.execute("SELECT version_num FROM alembic_version").fetchall()
             if len(revisions) != 1 or revisions[0][0] != SCHEMA_REVISION:
@@ -40,6 +42,12 @@ def restore(source: Path, destination: Path):
                 con.execute("""INSERT INTO audit_events (workspace_id, request_id, event, actor, details, created_at)
                                SELECT id, NULL, 'workspace.snapshot_recovered', 'offline-recovery', ?, ? FROM workspaces""",
                             (json.dumps({"credentials_revoked":True,"pending_requests_denied":True}),int(time.time())))
+        engine = make_engine(staging)
+        try:
+            with engine.connect() as connection:
+                validate_saved(connection, Action)
+        finally:
+            engine.dispose()
         return backup(staging, destination)
 
 if __name__ == "__main__":
