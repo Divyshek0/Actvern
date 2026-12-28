@@ -6,7 +6,7 @@
 
 ![Actvern workspace with two agents, one pending approval, three executed actions and one denial](docs/images/workspace.png)
 
-**Phase 15 desktop preview** · Python 3.12+ · FastAPI · React + TypeScript · SQLite · PostgreSQL development support
+**Phase 16 · Approval and recovery workflows** · Python 3.12+ · FastAPI · React + TypeScript · SQLite · PostgreSQL development support
 
 > Use synthetic data on a trusted machine. The desktop preview listens on IPv4 loopback and discards its workspace on normal shutdown. It runs with your OS account's permissions. Keep it private. See the [security boundaries](docs/SECURITY.md) and [threat model](docs/THREAT_MODEL.md).
 
@@ -62,7 +62,7 @@ python -m scripts.desktop
 
 ## Screenshots
 
-These are captures of the running application with fresh synthetic fixtures. Automated tests simulated the operator clicks. Select any screenshot to inspect the full image.
+These captures show the Phase 15 interface with fresh synthetic fixtures. Automated tests simulated the operator clicks. Select any screenshot to inspect the full image.
 
 | Approval inbox | Audit trail |
 | --- | --- |
@@ -149,6 +149,8 @@ sequenceDiagram
 An edit requires rejecting the original and submitting a fresh request. Reusing a key with changed intent returns a conflict. A hold can still appear pending after expiry, but it can no longer authorize execution.
 
 ### Recovery after a timeout
+
+In **Playground**, choose **Check original request** after a lost direct-tool response. Actvern looks up the original key and parameters even if you have changed the form. Keep the tab open. **Forget lookup** discards the in-memory checkpoint and cannot cancel a request. See [browser recovery](docs/LOCAL_APP.md#browser-recovery).
 
 ```mermaid
 flowchart TD
@@ -242,6 +244,7 @@ The [trust lab report](docs/reports/phase-11/trust-lab.json) and bounded [SQLite
 | 9–11 | Threat model, benchmarks, policy regression cases, decision explanations, request traces and failure drills |
 | 12–13 | Disposable file connector and an operator walkthrough with independent readback |
 | 14–15 | Paired local runtime, desktop window, developer ZIP and multi-platform packaging pipeline |
+| 16 | Paged approval inbox, request-specific audit links and recovery after interrupted browser requests |
 
 **Still open.** macOS verification, clean-machine installer testing, signing, distribution and stronger OS isolation. The desktop preview leaves remote providers, identity integration and file tools disabled. See the [roadmap](docs/ROADMAP.md) and [development guide](docs/DEVELOPMENT.md).
 

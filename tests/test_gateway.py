@@ -54,6 +54,37 @@ class GatewayTests(unittest.TestCase):
         return self.client.get("/api/audit",headers=self.admin).json()
     def read_status(self, key):
         return self.act("customer.read", key).json()["result"]["status"]
+
+    def test_review_inbox_survives_busy_history(self):
+        pending = self.act("customer.update", status="inactive").json()
+        for batch in range(2):
+            self.clock[0] += 60
+            for n in range(100):
+                self.assertEqual(self.act("customer.read", f"history-{batch}-{n}").status_code, 200)
+        recent = self.client.get("/api/requests", headers=self.admin).json()
+        self.assertNotIn(pending["id"], [r["id"] for r in recent])
+        review = self.client.get("/api/requests/review", headers=self.admin)
+        self.assertEqual(review.status_code, 200)
+        self.assertEqual(review.json()["rows"], [pending])
+        self.assertEqual(review.json()["pending"], 1)
+
+    def test_review_paging_is_scoped_and_stable(self):
+        ids = sorted(self.act("customer.update", f"review-{n}", "inactive").json()["id"] for n in range(3))
+        path = "/api/requests/review?limit=2"
+        first = self.client.get(path, headers=self.admin).json()
+        self.assertEqual([row["id"] for row in first["rows"]], ids[:2])
+        self.assertEqual(first["next"], ids[1])
+        self.client.post("/api/approvals/"+ids[1], headers=self.admin, json={"approve":False}).raise_for_status()
+        after = path + "&after=" + ids[1]
+        second = self.client.get(after, headers=self.admin).json()
+        self.assertEqual([row["id"] for row in second["rows"]], ids[2:])
+        self.assertIsNone(second["next"])
+        self.assertEqual(second["pending"], 2)
+        _, other, _, _ = self.make_workspace("Workspace B")
+        self.assertEqual(self.client.get(path, headers=other).json()["rows"], [])
+        self.assertEqual(self.client.get(after, headers=other).status_code, 404)
+        self.assertEqual(self.client.get(path, headers=self.agent).status_code, 401)
+        self.assertEqual(self.client.get("/api/requests/review?limit=101", headers=self.admin).status_code, 422)
     def test_read_executes(self):
         r=self.act("customer.read").json()
         self.assertEqual(r["status"],"executed")

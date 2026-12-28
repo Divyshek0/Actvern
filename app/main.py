@@ -22,7 +22,7 @@ from .request_guard import RequestGuard
 from .compatibility import validate_saved
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator, FiniteFloat, ValidationError
-from sqlalchemy import select, insert, update, and_, inspect, text
+from sqlalchemy import select, insert, update, and_, or_, func, inspect, text
 
 from .file_demo import FileDemo, FileRead, FileCreate, FILE_ACTIONS
 from .policy import Decision, POLICY_VERSION, evaluate, explain
@@ -624,6 +624,29 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
                       "filters":{"event":event,"request_id":request_id,"actor":actor},
                       "before":before,"limit":limit,"event_count":len(page["events"]),**page}
             return evidence_signer.sign(manifest)
+
+    @app.get("/api/requests/review")
+    def review_requests(after: str | None = Query(None, max_length=36),
+                        limit: int = Query(25, ge=1, le=100),
+                        authorization: str | None = Header(default=None)):
+        """Page outstanding work independently of the recent activity window."""
+        with store.transaction() as con:
+            workspace = authenticate_admin(con, authorization, current_time())["workspace_id"]
+            c = requests.c
+            scope = and_(c.workspace_id == workspace, c.status.in_(("pending", "outcome_unknown")))
+            counts = dict(con.execute(select(c.status, func.count()).where(scope).group_by(c.status)).all())
+            query = select(requests).where(scope)
+            if after is not None:
+                # A concurrent decision can close the cursor row. Its ordering
+                # keys remain valid, so look it up without the status filter.
+                at = con.execute(select(c.created_at).where(scoped_request(workspace, after))).scalar_one_or_none()
+                if at is None:
+                    raise HTTPException(404, "Review cursor not found")
+                query = query.where(or_(c.created_at < at, and_(c.created_at == at, c.id > after)))
+            rows = con.execute(query.order_by(c.created_at.desc(), c.id).limit(limit + 1)).mappings().all()
+            return {"pending": counts.get("pending", 0), "unknown": counts.get("outcome_unknown", 0),
+                    "rows": [render(row) for row in rows[:limit]],
+                    "next": rows[limit-1]["id"] if len(rows) > limit else None}
 
     @app.get("/api/requests")
     def list_requests(authorization: str | None = Header(default=None)):
