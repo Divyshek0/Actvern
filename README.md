@@ -4,6 +4,10 @@ An experimental, self-hostable governance and testing platform for AI agents, ai
 
 **Development status:** local proof of concept, with workspace isolation, local-first policy management and optional model/identity integration. Do not deploy publicly or use real customer data, production credentials or live tools. This is not a production security guarantee.
 
+## Phase 15 — Desktop preview
+
+With Tk, the existing Python dependencies and the current dashboard build available, run `python -m scripts.desktop`. Pair your browser from the native window to work in a disposable local workspace. The [desktop guide](docs/DESKTOP.md) covers the developer ZIP, per-platform build jobs and current validation limits.
+
 ## Phase 14 — Actvern Local preview
 
 With existing dependencies and a current React build, run `python -m scripts.local_app` from a private terminal. Open the printed loopback address, pair once, and use **Stop Actvern** or Ctrl+C to finish. The default workspace is temporary. The [local runtime guide](docs/LOCAL_APP.md) covers optional saved profiles, test evidence, limits and packaging choices. This source preview keeps files, external models and identity providers disabled.

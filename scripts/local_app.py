@@ -76,10 +76,10 @@ class Session:
         def pair(authorization: str = Header(default="")):
             with lock:
                 if self.paired.is_set() or self.stop.is_set() or time.monotonic() >= self.deadline or not self.attempts:
-                    raise HTTPException(403, "Invalid, expired or used code. Check the terminal.")
+                    raise HTTPException(403, "Invalid, expired or used code. Check the launcher.")
                 self.attempts -= 1
                 if not secrets.compare_digest(authorization.encode(), ("Bearer " + self.code).encode()):
-                    raise HTTPException(403, "Incorrect code. After five failures restart from the terminal.")
+                    raise HTTPException(403, "Incorrect code. Restart the launcher after five failures.")
                 self.paired.set()
                 return {"admin": admin, "saved": saved}
 
@@ -140,7 +140,7 @@ def running(folder=None, *, initialize=False, secret=None, assets=()):
             server = uvicorn.Server(uvicorn.Config(
                 session, host=HOST, port=port, workers=1, access_log=False, log_level="warning",
                 proxy_headers=False, ws="none", lifespan="on", limit_concurrency=32,
-                timeout_graceful_shutdown=15))
+                timeout_graceful_shutdown=15, log_config=None if sys.stderr is None else uvicorn.config.LOGGING_CONFIG))
             def serve():
                 # Keep socket cleanup independent of the process-wide asyncio policy.
                 try:

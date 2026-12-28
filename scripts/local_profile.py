@@ -14,6 +14,9 @@ from app.audit_evidence import EvidenceSigner
 from app.store import SCHEMA_REVISION, metadata
 
 ROOT = Path(__file__).resolve().parents[1]
+if getattr(sys, "frozen", False) and sys.platform == "darwin":
+    # PyInstaller's .app keeps real data here, with links from Frameworks.
+    ROOT = Path(sys.executable).resolve().parents[1] / "Resources"
 
 
 class LocalError(RuntimeError):
