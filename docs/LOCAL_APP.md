@@ -11,6 +11,14 @@ This foreground app runs the React console and Python gateway together. Everythi
 
 By default a new temporary directory holds SQLite and a profile marker. Normal shutdown removes it **including audit history**. Forced termination, power loss and cleanup errors can leave residual files in the OS temporary location. Inspect only the specific stopped session's directory before manual cleanup. Deletion is not secure erasure. Browser exports and copied values are outside launcher cleanup.
 
+## Browser recovery
+
+- **Paired, but the dashboard did not load.** Choose **Retry workspace load**. Only workspace reads repeat. This requires the original tab to have received the pairing response. If the response itself was lost, stop the launcher and start again.
+- **Direct tool response lost.** In Playground, choose **Check original request**. The tab keeps the original agent token, request key and exact parameters in memory and calls the read-only lookup endpoint. Editing the form cannot change that lookup. If nothing is visible, check audit and wait. A missing record does not prove the action never ran. Forgetting a lookup, disconnecting or reloading loses the browser checkpoint. For durable recovery use a [prepared SDK request](LOCAL_VALIDATION.md#when-a-response-is-lost).
+- **Approval response lost.** The dashboard refreshes the inbox without submitting another decision. If refresh fails, use **Refresh** before acting. Select **View trace** on a request to inspect just its audit events. The browser disables approval at the displayed deadline. The gateway independently checks expiry and all authorizations.
+
+**Approvals** lists pending and uncertain requests separately from recent history. Use **Older requests** and **Newer requests** to navigate 25 items per page. Refresh returns to the first page. Decisions can change between reads. Expired holds remain visible until resolved. Never replay an uncertain file creation.
+
 ## Explicit saved mode
 
 Only use this with an **existing dedicated high-entropy test secret** (32–128 printable ASCII characters without spaces). Otherwise use temporary mode. Run `python -m scripts.local_app --init` once, then `python -m scripts.local_app --resume` with the same secret entered at the hidden terminal prompt. No auto-adoption, key generation for saved use, credential reset or automatic migration of an existing profile. Do not reuse credentials from another installation.

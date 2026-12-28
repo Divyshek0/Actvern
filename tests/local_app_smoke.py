@@ -80,7 +80,78 @@ def exercise(session, approve):
     print("Simulated operator test passed.")
 
 
+def recovery(session):
+    """Simulated transport failures against a real disposable gateway."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, channel=os.environ.get("ACTVERN_TEST_BROWSER"))
+        page = browser.new_page()
+        page.set_default_timeout(15000)
+        origin = session.origin
+        calls = []
+        page.on("request", lambda request: calls.append(request.url))
+        page.clock.install()
+        page.route(origin + "/api/workspace", lambda route: route.abort(), times=1)
+        page.goto(origin + "/local")
+        page.get_by_label("Pairing code").fill(session.code)
+        page.get_by_role("button", name="Open local workspace").click()
+        page.get_by_role("button", name="Retry workspace load").click()
+        page.get_by_role("button", name="Agents").first.click()
+        assert calls.count(origin + "/api/local/pair") == 1
+        page.get_by_role("checkbox", name="customer.update").check()
+        page.get_by_role("button", name="Register agent", exact=True).click()
+        expect(page.get_by_text("Agent created.")).to_be_visible()
+        page.get_by_role("button", name="Playground").first.click()
+        action = page.get_by_label("Action", exact=True)
+        action.select_option("customer.update")
+        saved = {}
+
+        def lose_reply(route):
+            saved["intent"] = route.request.post_data_json
+            saved["row"] = route.fetch(max_retries=0).json()
+            route.abort()
+
+        page.route(origin + "/api/actions", lose_reply, times=1)
+        run = page.get_by_role("button", name="Run tool request")
+        run.click()
+        lookup = page.get_by_role("button", name="Check original request")
+        expect(lookup).to_be_visible()
+        assert saved["row"]["status"] == "pending"
+        action.select_option("customer.read")
+        expect(run).to_be_disabled()
+        page.route(origin + "/api/actions/lookup", lambda route: route.fulfill(json={"record": None}), times=1)
+        lookup.click()
+        expect(page.get_by_text("No matching record", exact=False)).to_be_visible()
+        expect(run).to_be_disabled()
+        with page.expect_response(origin + "/api/actions/lookup") as response:
+            lookup.click()
+        assert response.value.request.post_data_json == saved["intent"]
+        expect(page.locator("pre").first).to_contain_text(saved["row"]["id"])
+        expect(run).to_be_enabled()
+        assert calls.count(origin + "/api/actions") == 1
+        page.get_by_role("button", name="View approval inbox").click()
+        expect(page.get_by_text("1 pending", exact=False)).to_be_visible()
+        # Exercise the client-side deadline separately from the gateway's clock.
+        page.clock.fast_forward(301000)
+        expect(page.get_by_role("button", name="Approve", exact=True)).to_be_disabled()
+        expect(page.get_by_text("Expired", exact=True)).to_be_visible()
+        endpoint = origin + "/api/approvals/" + saved["row"]["id"]
+        page.route(endpoint, lose_reply, times=1)
+        page.get_by_role("button", name="Reject", exact=True).click()
+        expect(page.get_by_text("Decision response unavailable", exact=False)).to_be_visible()
+        expect(page.get_by_text("denied", exact=True)).to_be_visible()
+        assert saved["row"]["status"] == "denied" and calls.count(endpoint) == 1
+        page.get_by_role("button", name="View trace").click()
+        expect(page.get_by_role("heading", name="Audit trail")).to_be_visible()
+        expect(page.get_by_text("approval.denied", exact=True)).to_be_visible()
+        expect(page.get_by_text("agent.registered", exact=True)).to_have_count(0)
+        assert not page.evaluate("localStorage.length + sessionStorage.length")
+        browser.close()
+    print("Recovered dashboard, tool request and decision without repeating mutations.")
+
+
 if __name__ == "__main__":
+    with running(assets=dashboard_assets()) as session:
+        recovery(session)
     for choice in (False, True):
         with running(assets=dashboard_assets()) as session:
             exercise(session, choice)

@@ -163,6 +163,10 @@ class FileTests(unittest.TestCase):
             self.assertEqual(self.resolve(rid).json()["status"],"outcome_unknown")
         self.assertTrue(self.path.is_file())
         self.assertEqual(self.sdk.reconcile(self.handle)["status"],"outcome_unknown")
+        inbox = self.api.get("/api/requests/review", headers=self.admin).raise_for_status().json()
+        self.assertEqual((inbox["unknown"], inbox["pending"]), (1, 0))
+        self.assertEqual(inbox["rows"][0]["id"], rid)
+        self.assertIsNone(inbox["rows"][0]["result"])
         self.assertNotIn("private-canary",self.api.get("/api/audit",headers=self.admin).text)
 
     def test_expiry_blocks_execution(self):
