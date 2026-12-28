@@ -164,3 +164,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "MCP dependencies failed" }
           & .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_mcp_bridge.py -v
           if ($LASTEXITCODE -ne 0) { throw "MCP stdio test failed" }
+      - name: Exercise disposable files, Windows junctions and crash recovery
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_file_demo.py -v

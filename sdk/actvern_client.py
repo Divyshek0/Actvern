@@ -72,9 +72,9 @@ class ActvernClient:
     def status(self,request_id):
         return self._request("GET","/api/actions/"+quote(request_id,safe=""))
     def resume(self, request_id):
-        """Read a checkpoint once. Return None while held, or the terminal record."""
+        """Read a checkpoint once. Return None while held, or a record. An unknown outcome requires human review."""
         record = self.status(request_id)
-        if record["id"] != request_id or record["status"] not in {"executed", "denied", "pending"}:
+        if record["id"] != request_id or record["status"] not in {"executed", "denied", "pending", "outcome_unknown"}:
             raise ValueError("Unexpected gateway checkpoint")
         return None if record["status"] == "pending" else record
 

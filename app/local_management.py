@@ -11,13 +11,13 @@ from sqlalchemy import and_, delete, func, insert, select, update
 from .policy import ACTIONS, POLICY_VERSION, baseline, explain, valid_rules
 from .store import workspaces, administrators, agents, requests, workspace_policies, policy_history, policy_cases
 
-ActionName=Literal["customer.read","customer.update","customer.delete","system.time","math.calculate"]
+ActionName=Literal["file.list","file.read","file.create","customer.read","customer.update","customer.delete","system.time","math.calculate"]
 RuleDecision=Literal["allow","approval_required","deny"]
 
 class PolicyCandidate(BaseModel):
     model_config=ConfigDict(extra="forbid")
     update_status:Literal["active","inactive"]|None=None
-    rules:dict[ActionName,RuleDecision]=Field(max_length=5)
+    rules:dict[ActionName,RuleDecision]=Field(max_length=8)
     @model_validator(mode="after")
     def validate_floor(self):
         if not valid_rules(self.rules):

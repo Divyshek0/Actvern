@@ -24,12 +24,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator, FiniteFloat, ValidationError
 from sqlalchemy import select, insert, update, and_, inspect, text
 
+from .file_demo import FileDemo, FileRead, FileCreate, FILE_ACTIONS
 from .policy import Decision, POLICY_VERSION, evaluate, explain
 from .store import Store, workspaces, administrators, agents, customers, requests, audit_events, oidc_memberships, SCHEMA_REVISION
 
 from .identity import OIDCConfig, OIDCVerifier
 from .model_adapter import ModelAdapter, SYSTEM
-from .local_management import current_policy, policy_identifier, seed_policy, mount_local_management
+from .local_management import ActionName, current_policy, policy_identifier, seed_policy, mount_local_management
 from .runtime_controls import seed_runtime, current_runtime, admit, mount_runtime
 from .tool_catalog import catalog
 from .audit_evidence import EvidenceSigner, audit_page
@@ -58,7 +59,7 @@ class WorkspaceCreate(BaseModel):
 class AgentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=80)
-    grants: list[Literal["customer.read", "customer.update", "customer.delete", "system.time", "math.calculate"]] = Field(max_length=5)
+    grants: list[ActionName] = Field(max_length=8)
     ttl_seconds: int = Field(default=3600, ge=60, le=86400)
 
 class Arithmetic(BaseModel):
@@ -75,18 +76,19 @@ class Arithmetic(BaseModel):
 class Action(BaseModel):
     model_config=ConfigDict(extra="forbid")
     request_key: str=Field(min_length=8,max_length=100)
-    action: Literal["customer.read","customer.update","customer.delete","system.time","math.calculate"]
+    action: ActionName
     customer_id: Literal["demo-001"] | None=None
     next_status: Literal["active","inactive"] | None=None
-    tool_args: Arithmetic | None=None
+    tool_args: Arithmetic | FileCreate | FileRead | None=None
     @model_validator(mode="after")
     def validate_args(self):
         if self.action.startswith("customer.") != (self.customer_id is not None):
             raise ValueError("Customer actions require the synthetic customer ID")
         if (self.action=="customer.update") != (self.next_status is not None):
             raise ValueError("next_status is required only for customer.update")
-        if (self.action=="math.calculate") != (self.tool_args is not None):
-            raise ValueError("Calculator arguments are required only for math.calculate")
+        expected = {"math.calculate":Arithmetic, "file.read":FileRead, "file.create":FileCreate}
+        if type(self.tool_args) is not expected.get(self.action,type(None)):
+            raise ValueError("Arguments must match the requested tool")
         return self
 
 class ChatInput(BaseModel):
@@ -115,6 +117,10 @@ def render(row):
     if data["decision"] == Decision.APPROVAL:
         data["approval_reason"] = ("Customer updates require human approval" if data["action"] == "customer.update"
                                    else "Workspace policy requires human approval")
+    if data["action"] in FILE_ACTIONS and data["status"] in {"pending","outcome_unknown"}:
+        data["result"] = None
+    if data["action"] == "file.create":
+        data["approval_reason"] = "Create a real disposable file once. Treat the proposed text as untrusted."
     if data["result"]:
         data["result"] = json.loads(data["result"])
     if data.get("tool_args"): data["tool_args"]=json.loads(data["tool_args"])
@@ -148,7 +154,7 @@ def execute_mock(con, row, at):
           "duration_ms":round((time.perf_counter()-started)*1000, 3)},at)
 
 
-def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True, model_adapter=None, oidc_verifier=None, allowed_hosts=("127.0.0.1", "localhost", "::1", "testserver")):
+def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, clock=time.time, initialize=True, model_adapter=None, oidc_verifier=None, allowed_hosts=("127.0.0.1", "localhost", "::1", "testserver")):
     if len(admin_token) < 32:
         raise ValueError("Use a random bootstrap token of at least 32 characters")
     store = Store(path, initialize=initialize)
@@ -175,7 +181,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.11.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.12.0-demo", lifespan=lifespan)
     app.state.store = store
     evidence_signer=EvidenceSigner(admin_token)
     model_slots = BoundedSemaphore(2)
@@ -234,7 +240,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         except SQLAlchemyError:
             return JSONResponse({"status":"unavailable","detail":"Database unavailable"},
                                 status_code=503, headers={"Retry-After":"5"})
-        return {"status":"ok","mode":"synthetic-demo","storage":store.engine.dialect.name}
+        return {"status":"ok","mode":"disposable-files" if files else "synthetic-demo","storage":store.engine.dialect.name}
 
     web=Path(__file__).resolve().parent.parent/"frontend"/"dist"
     if (web/"assets").is_dir():
@@ -319,7 +325,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         with store.transaction() as con:
             admin=authenticate_admin(con,authorization,current_time())
             row=con.execute(select(workspaces).where(workspaces.c.id==admin["workspace_id"])).mappings().one()
-            return {"id":row["id"],"name":row["name"],"admin_expires_at":utc_timestamp(admin["expires_at"])}
+            return {"id":row["id"],"name":row["name"],"files_enabled":enabled(row["id"]),"admin_expires_at":utc_timestamp(admin["expires_at"])}
 
     @app.post("/api/agents", status_code=201)
     def register(payload: AgentCreate, authorization: str | None = Header(default=None)):
@@ -354,6 +360,36 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             audit(con,admin["workspace_id"],None,"agent.revoked",admin["id"],{"agent_id":agent_id},at)
         return {"status":"revoked"}
 
+    def enabled(workspace):
+        return files is not None and files.workspace == workspace
+
+    def binding(workspace, request_id, action, args):
+        # Internal pending result binds this exact intent to one operator provision.
+        material = [files.generation, workspace, request_id, action, args]
+        return json.dumps({"binding":token_hash(json.dumps(material))})
+
+    def execute_tool(con, row, at):
+        action = row["action"]
+        if action not in FILE_ACTIONS:
+            return execute_mock(con,row,at)
+        started = time.perf_counter()
+        workspace, rid = row["workspace_id"], row["id"]
+        result = None
+        status = "denied"
+        try:
+            result = files.run(action, json.loads(row["tool_args"] or "{}"))
+            status = "executed"
+        except FileExistsError:
+            pass  # Exclusive creation rejected an occupied name.
+        except (OSError, ValueError):
+            if action == "file.create":
+                status = "outcome_unknown"
+        con.execute(update(requests).where(scoped_request(workspace,rid)).values(
+            status=status, result=json.dumps(result) if result is not None else None))
+        audit(con,workspace,rid,"tool."+status,row["agent_id"],
+              {"action":action,"policy_version":row["policy_version"],"outcome":status,
+               "duration_ms":round((time.perf_counter()-started)*1000,3)},at)
+
     @app.get("/api/agent/tools")
     def discover_tools(authorization:str|None=Header(default=None)):
         with store.transaction() as con:
@@ -363,7 +399,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             runtime=current_runtime(con,workspace,lock=False)
             return {"agent_id":agent["id"],"workspace_id":workspace,"paused":runtime["paused"],
                     "policy_version":policy_identifier(policy),"grants":json.loads(agent["grants"]),
-                    "tools":catalog(json.loads(agent["grants"]),json.loads(policy["rules"]),runtime["paused"],policy["update_status"])}
+                    "tools":catalog(json.loads(agent["grants"]),json.loads(policy["rules"]),runtime["paused"],policy["update_status"],files_enabled=enabled(workspace))}
 
     def find_intent(con, agent, payload):
         previous = con.execute(select(requests).where(
@@ -401,11 +437,15 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             started = time.perf_counter()
             decision, reason = explain(payload.action, set(json.loads(agent["grants"])), json.loads(policy["rules"]),
                                        payload.next_status, policy["update_status"])
+            if payload.action in FILE_ACTIONS and not enabled(workspace_id):
+                decision, reason = Decision.DENY, "Disposable files disabled"
             version=policy_identifier(policy)
             req_id=uuid4()
             status="pending" if decision==Decision.APPROVAL else "denied" if decision==Decision.DENY else "authorized"
             approval_expires_at=at+300 if decision==Decision.APPROVAL else None
-            con.execute(insert(requests).values(id=req_id,workspace_id=workspace_id,agent_id=agent["id"],
+            pending_binding = (binding(workspace_id, req_id, payload.action, args)
+                               if status == "pending" and payload.action in FILE_ACTIONS else None)
+            con.execute(insert(requests).values(result=pending_binding,id=req_id,workspace_id=workspace_id,agent_id=agent["id"],
                         request_key=payload.request_key,credential_epoch=agent["credential_epoch"],runtime_epoch=runtime["epoch"],action=payload.action,customer_id=payload.customer_id,
                         next_status=payload.next_status,tool_args=args,status=status,decision=decision,policy_version=version,
                         created_at=at,approval_expires_at=approval_expires_at))
@@ -414,7 +454,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                    "duration_ms":round((time.perf_counter()-started)*1000, 3),"action":payload.action,"policy_version":version},at)
             row=con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one()
             if decision==Decision.ALLOW:
-                execute_mock(con,row,at)
+                execute_tool(con,row,at)
             return render(con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one())
 
     @app.post("/api/actions")
@@ -488,6 +528,14 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
 
     @app.post("/api/approvals/{request_id}")
     def resolve(request_id:str,payload:Resolution,authorization:str|None=Header(default=None)):
+        record = resolve_locked(request_id, payload, authorization)
+        if record["status"] != "outcome_unknown":
+            return record
+        # Only this successful claimant continues. No restart or retry can enter
+        # the second stage through the public endpoint.
+        return resolve_locked(request_id, payload, authorization, claimed=True)
+
+    def resolve_locked(request_id, payload, authorization, *, claimed=False):
         with store.transaction() as con:
             at=current_time()
             admin=authenticate_admin(con,authorization,at)
@@ -499,7 +547,10 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             agent=con.execute(select(agents).where(and_(agents.c.workspace_id==workspace_id,agents.c.id==candidate["agent_id"]))
                               .with_for_update()).mappings().first()
             row=con.execute(select(requests).where(scope).with_for_update()).mappings().one()
-            if row["status"]!="pending": raise HTTPException(409,"Request not pending")
+            if row["status"] != ("outcome_unknown" if claimed else "pending"):
+                raise HTTPException(409,"Request not pending")
+            if claimed and row["action"] != "file.create":
+                raise HTTPException(409,"Intent changed")
             policy=current_policy(con,workspace_id)
             runtime=current_runtime(con,workspace_id)
             at=current_time()
@@ -509,15 +560,23 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                        and row["credential_epoch"]==agent["credential_epoch"]
                        and evaluate(row["action"],set(json.loads(agent["grants"])),json.loads(policy["rules"]),
                                     row["next_status"],policy["update_status"])==Decision.APPROVAL)
+            if row["action"] in FILE_ACTIONS:
+                permitted = (permitted and enabled(workspace_id) and
+                             row["result"] == binding(workspace_id, request_id, row["action"], row["tool_args"]))
             trace = {"action":row["action"], "policy_version":policy_identifier(policy),
                      "duration_ms":round((time.perf_counter()-started)*1000, 3)}
             if not payload.approve or not permitted:
                 reason="rejected" if not payload.approve else "expired" if row["approval_expires_at"]<=at else "runtime paused or reset" if runtime["paused"] or row["runtime_epoch"]!=runtime["epoch"] else "authorization changed"
-                con.execute(update(requests).where(scope).values(status="denied"))
+                con.execute(update(requests).where(scope).values(status="denied", result=None))
                 audit(con,workspace_id,request_id,"approval.denied",admin["id"],{**trace,"reason":reason,"outcome":"denied"},at)
             else:
-                audit(con,workspace_id,request_id,"approval.granted",admin["id"],{**trace,"outcome":"approved"},at)
-                execute_mock(con,row,at)
+                if not claimed:
+                    audit(con,workspace_id,request_id,"approval.granted",admin["id"],{**trace,"outcome":"approved"},at)
+                if row["action"]=="file.create" and not claimed:
+                    con.execute(update(requests).where(scope).values(status="outcome_unknown"))
+                    audit(con,workspace_id,request_id,"tool.claimed",agent["id"],{**trace,"outcome":"outcome_unknown"},at)
+                else:
+                    execute_tool(con,row,at)
             return render(con.execute(select(requests).where(scope)).mappings().one())
 
     @app.get("/api/audit")

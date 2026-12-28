@@ -11,6 +11,8 @@ from pathlib import Path
 import httpx
 import uvicorn
 from app.main import create_app
+from app.file_demo import FileDemo
+from scripts.file_demo import bootstrap
 
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -29,7 +31,10 @@ class MCPBridgeTests(unittest.TestCase):
             # Explicit graceful ASGI shutdown closes the SQLite pool before
             # Windows temp-directory deletion. The MCP client still launches the
             # real bridge subprocess and exercises an actual loopback server.
-            app=create_app(str(Path(tmp)/"db.sqlite3"),boot,allowed_hosts=("127.0.0.1",))
+            db = str(Path(tmp)/"db.sqlite3")
+            file_ws, reviewer, file_token = bootstrap(db,boot)
+            files = FileDemo.provision(file_ws,tmp)
+            app=create_app(db,boot,files=files,allowed_hosts=("127.0.0.1",))
             server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,log_level="warning"))
             thread=threading.Thread(target=server.run,daemon=True)
             thread.start()
@@ -73,6 +78,24 @@ class MCPBridgeTests(unittest.TestCase):
                                 self.assertEqual((await session.list_tools()).tools,[])
                                 self.assertTrue((await session.call_tool("action_status",{"request_id":req})).isError)
                     asyncio.run(asyncio.wait_for(exercise(),timeout=45))
+                    params.env["ACTVERN_AGENT_TOKEN"] = file_token
+                    async def file_exercise():
+                        async with stdio_client(params) as (read,write):
+                            async with ClientSession(read,write) as session:
+                                await session.initialize()
+                                names = {t.name for t in (await session.list_tools()).tools}
+                                self.assertEqual(names,{"action_status","file_list","file_read","file_create"})
+                                intent = {"name":"demo.txt","content":"Untrusted sample","request_key":"create-mcp-file"}
+                                held = (await session.call_tool("file_create",intent)).structuredContent
+                                self.assertEqual(held["status"],"pending")
+                                self.assertEqual((await session.call_tool("file_list",{})).structuredContent["result"]["names"],[])
+                                response = await asyncio.to_thread(api.post,"/api/approvals/"+held["id"],
+                                                                  headers=reviewer,json={"approve":True})
+                                self.assertEqual(response.json()["status"],"executed")
+                                data = await session.call_tool("file_read",{"name":"demo.txt"})
+                                self.assertEqual(data.structuredContent["result"],{"text":"Untrusted sample","untrusted":True})
+                                self.assertTrue((await session.call_tool("file_read",{"name":"../demo.txt"})).isError)
+                    asyncio.run(asyncio.wait_for(file_exercise(),timeout=45))
             finally:
                 server.should_exit=True
                 thread.join(timeout=10)
