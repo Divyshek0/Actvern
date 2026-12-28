@@ -98,7 +98,7 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(pending["status"],"pending")
         with self.app.state.store.engine.begin() as con:
             con.execute(text("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL)"))
-            con.execute(text("INSERT INTO alembic_version VALUES ('0004_runtime_controls')"))
+            con.execute(text("INSERT INTO alembic_version VALUES ('0005_policy_cases')"))
         source = Path(self.temp.name)/"snapshot.sqlite3"
         destination = Path(self.temp.name)/"recovered.sqlite3"
         backup(self.db,source)

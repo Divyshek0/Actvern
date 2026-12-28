@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator, FiniteFloat, ValidationError
 from sqlalchemy import select, insert, update, and_, inspect, text
 
-from .policy import Decision, POLICY_VERSION, evaluate
+from .policy import Decision, POLICY_VERSION, evaluate, explain
 from .store import Store, workspaces, administrators, agents, customers, requests, audit_events, oidc_memberships, SCHEMA_REVISION
 
 from .identity import OIDCConfig, OIDCVerifier
@@ -111,6 +111,9 @@ def audit(con, workspace, req_id, event, actor, details, at):
 def render(row):
     data = dict(row)
     data.pop("request_key", None)
+    if data["decision"] == Decision.APPROVAL:
+        data["approval_reason"] = ("Customer updates require human approval" if data["action"] == "customer.update"
+                                   else "Workspace policy requires human approval")
     if data["result"]:
         data["result"] = json.loads(data["result"])
     if data.get("tool_args"): data["tool_args"]=json.loads(data["tool_args"])
@@ -123,6 +126,7 @@ def scoped_request(workspace_id, request_id):
 
 def execute_mock(con, row, at):
     """Only fixed, audited tools are executable; customer data remains synthetic."""
+    started = time.perf_counter()
     scope=and_(customers.c.workspace_id==row["workspace_id"],customers.c.id==row["customer_id"])
     if row["action"] in {"customer.update","customer.read"}:
         if row["action"]=="customer.update":
@@ -138,7 +142,9 @@ def execute_mock(con, row, at):
     else:
         raise RuntimeError("No executable destructive tool exists")
     con.execute(update(requests).where(scoped_request(row["workspace_id"],row["id"])).values(status="executed",result=json.dumps(record)))
-    audit(con,row["workspace_id"],row["id"],"tool.executed",row["agent_id"],{"action":row["action"]},at)
+    audit(con,row["workspace_id"],row["id"],"tool.executed",row["agent_id"],{"action":row["action"],
+          "policy_version":row["policy_version"], "outcome":"error" if "error" in record else "executed",
+          "duration_ms":round((time.perf_counter()-started)*1000, 3)},at)
 
 
 def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True, model_adapter=None, oidc_verifier=None, allowed_hosts=("127.0.0.1", "localhost", "::1", "testserver")):
@@ -161,7 +167,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
         store.close()
         if model_adapter is not None and hasattr(model_adapter,"close"): model_adapter.close()
 
-    app = FastAPI(title="Actvern", version="0.8.0-demo", lifespan=lifespan)
+    app = FastAPI(title="Actvern", version="0.10.0-demo", lifespan=lifespan)
     app.state.store = store
     evidence_signer=EvidenceSigner(admin_token)
     model_slots = BoundedSemaphore(2)
@@ -343,7 +349,7 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             runtime=current_runtime(con,workspace,lock=False)
             return {"agent_id":agent["id"],"workspace_id":workspace,"paused":runtime["paused"],
                     "policy_version":policy_identifier(policy),"grants":json.loads(agent["grants"]),
-                    "tools":catalog(json.loads(agent["grants"]),json.loads(policy["rules"]),runtime["paused"])}
+                    "tools":catalog(json.loads(agent["grants"]),json.loads(policy["rules"]),runtime["paused"],policy["update_status"])}
 
     def execute_action(payload: Action, authorization: str | None, expected_runtime_epoch=None):
         with store.transaction() as con:
@@ -365,7 +371,9 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             if agent["expires_at"]<=at:raise HTTPException(401,"Agent credential expired")
             if expected_runtime_epoch is not None and runtime["epoch"]!=expected_runtime_epoch:
                 raise HTTPException(423,"Model turn invalidated by emergency pause")
-            decision=evaluate(payload.action,set(json.loads(agent["grants"])),json.loads(policy["rules"]))
+            started = time.perf_counter()
+            decision, reason = explain(payload.action, set(json.loads(agent["grants"])), json.loads(policy["rules"]),
+                                       payload.next_status, policy["update_status"])
             version=policy_identifier(policy)
             req_id=uuid4()
             status="pending" if decision==Decision.APPROVAL else "denied" if decision==Decision.DENY else "authorized"
@@ -375,7 +383,8 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
                         next_status=payload.next_status,tool_args=args,status=status,decision=decision,policy_version=version,
                         created_at=at,approval_expires_at=approval_expires_at))
             audit(con,workspace_id,req_id,"policy.evaluated",agent["id"],
-                  {"decision":decision,"action":payload.action,"policy_version":version},at)
+                  {"decision":decision,"reason":reason,"outcome":status,
+                   "duration_ms":round((time.perf_counter()-started)*1000, 3),"action":payload.action,"policy_version":version},at)
             row=con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one()
             if decision==Decision.ALLOW:
                 execute_mock(con,row,at)
@@ -467,16 +476,20 @@ def create_app(path: str, admin_token: str, *, clock=time.time, initialize=True,
             policy=current_policy(con,workspace_id)
             runtime=current_runtime(con,workspace_id)
             at=current_time()
+            started = time.perf_counter()
             permitted=(not runtime["paused"] and row["runtime_epoch"]==runtime["epoch"]) and (admin["expires_at"]>at and agent is not None and agent["active"] and agent["expires_at"]>at
                        and row["approval_expires_at"]>at and row["policy_version"]==policy_identifier(policy)
                        and row["credential_epoch"]==agent["credential_epoch"]
-                       and evaluate(row["action"],set(json.loads(agent["grants"])),json.loads(policy["rules"]))==Decision.APPROVAL)
+                       and evaluate(row["action"],set(json.loads(agent["grants"])),json.loads(policy["rules"]),
+                                    row["next_status"],policy["update_status"])==Decision.APPROVAL)
+            trace = {"action":row["action"], "policy_version":policy_identifier(policy),
+                     "duration_ms":round((time.perf_counter()-started)*1000, 3)}
             if not payload.approve or not permitted:
                 reason="rejected" if not payload.approve else "expired" if row["approval_expires_at"]<=at else "runtime paused or reset" if runtime["paused"] or row["runtime_epoch"]!=runtime["epoch"] else "authorization changed"
                 con.execute(update(requests).where(scope).values(status="denied"))
-                audit(con,workspace_id,request_id,"approval.denied",admin["id"],{"reason":reason},at)
+                audit(con,workspace_id,request_id,"approval.denied",admin["id"],{**trace,"reason":reason,"outcome":"denied"},at)
             else:
-                audit(con,workspace_id,request_id,"approval.granted",admin["id"],{},at)
+                audit(con,workspace_id,request_id,"approval.granted",admin["id"],{**trace,"outcome":"approved"},at)
                 execute_mock(con,row,at)
             return render(con.execute(select(requests).where(scope)).mappings().one())
 

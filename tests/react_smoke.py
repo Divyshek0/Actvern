@@ -1,7 +1,15 @@
 """Verify the compiled React console against the real local HTTP API."""
-import os,subprocess,sys,tempfile,time,urllib.request,json
+import multiprocessing
+import os,tempfile,time,urllib.request,json
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+
+def serve(env):
+    import uvicorn
+    os.environ.clear()
+    os.environ.update(env)
+    uvicorn.run("app.main:from_environment", factory=True, host="127.0.0.1", port=8766, app_dir=".")
+
 
 def main():
     token="synthetic-react-test-bootstrap-token-32"
@@ -10,14 +18,15 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         env={**os.environ,"ACP_ADMIN_TOKEN":token,"ACP_DB":directory+"/demo.sqlite3"}
         for key in ("ACP_DATABASE_URL","ACTVERN_MODEL_API_KEY","ACTVERN_MODEL_NAME","ACTVERN_OIDC_ISSUER","ACTVERN_OIDC_AUDIENCE","ACTVERN_OIDC_JWKS_URL","ACTVERN_OIDC_CLIENT_ID"):env.pop(key,None)
-        process=subprocess.Popen([sys.executable,"-m","uvicorn","app.main:from_environment","--factory","--host","127.0.0.1","--port","8766"],env=env)
+        process=multiprocessing.Process(target=serve, args=(env,))
+        process.start()
         try:
             for _ in range(100):
                 try:urllib.request.urlopen("http://127.0.0.1:8766/health",timeout=.3);break
                 except OSError:time.sleep(.1)
             else:raise RuntimeError("API failed to start")
             with sync_playwright() as p:
-                browser=p.chromium.launch(headless=True)
+                browser=p.chromium.launch(headless=True, channel=os.environ.get("ACTVERN_TEST_BROWSER"))
                 context=browser.new_context(viewport={"width":1300,"height":950},**({"record_video_dir":capture,"record_video_size":{"width":1300,"height":950}} if capture else {}))
                 page=context.new_page();errors=[]
                 page.on("pageerror",lambda error:errors.append(str(error)))
@@ -94,6 +103,15 @@ def main():
                 page.get_by_label("Policy math.calculate",exact=True).select_option("deny")
                 page.get_by_role("button",name="Preview policy changes").click()
                 page.get_by_text("Simulation finished. No tools executed.",exact=True).wait_for()
+                page.get_by_role("row").filter(has_text="math.calculate").get_by_role(
+                    "button",name="Save candidate as expected").click()
+                page.get_by_text("Pass",exact=True).wait_for()
+                page.get_by_label("Policy math.calculate",exact=True).select_option("allow")
+                page.get_by_role("button",name="Preview policy changes").click()
+                page.get_by_text("Fail",exact=True).wait_for()
+                page.get_by_label("Policy math.calculate",exact=True).select_option("deny")
+                page.get_by_role("button",name="Preview policy changes").click()
+                page.get_by_text("Pass",exact=True).wait_for()
                 scene("09-policy-preview")
                 page.get_by_role("button",name="Publish policy").click()
                 page.get_by_text("Policy version published.",exact=True).wait_for()
@@ -115,6 +133,8 @@ def main():
                 context.close();browser.close()
             print("React browser smoke passed: workspace, registered agent, read, approval, denied delete, actual calculator and audit.")
         finally:
-            process.terminate();process.wait(timeout=10)
+            process.terminate()
+            process.join(timeout=10)
+            process.close()
 
 if __name__=="__main__":main()

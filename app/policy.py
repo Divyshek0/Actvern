@@ -15,13 +15,26 @@ def baseline(action:str)->Decision:
     if action=="customer.update":return Decision.APPROVAL
     return Decision.DENY
 
-def evaluate(action:str,granted:set[str],rules:dict[str,str]|None=None)->Decision:
-    if action not in granted or action not in ACTIONS:return Decision.DENY
-    minimum=baseline(action)
-    override=(rules or {}).get(action,minimum)
-    try:decision=Decision(override)
-    except ValueError:return Decision.DENY
-    return max(minimum,decision,key=RANK.__getitem__)
+def explain(action, granted, rules, next_status=None, update_status=None):
+    if action not in ACTIONS or baseline(action) == Decision.DENY:
+        return Decision.DENY, "Blocked by built-in policy"
+    if action not in granted:
+        return Decision.DENY, "No active grant"
+    if action == "customer.update" and update_status is not None and next_status != update_status:
+        return Decision.DENY, "Requested status excluded by workspace policy"
+    minimum = baseline(action)
+    try:
+        override = Decision(rules.get(action, minimum))
+    except ValueError:
+        return Decision.DENY, "Invalid workspace rule"
+    if RANK[override] > RANK[minimum]:
+        return override, "Workspace rule"
+    return minimum, "Built-in policy"
+
+
+def evaluate(action, granted, rules=None, next_status=None, update_status=None):
+    return explain(action, granted, rules or {}, next_status, update_status)[0]
+
 
 def valid_rules(rules:dict[str,str])->bool:
     return all(action in ACTIONS and RANK[Decision(decision)]>=RANK[baseline(action)]
