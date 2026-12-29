@@ -6,13 +6,77 @@ type Session={admin:string;id:string;mode:"scripted"|"interactive"};
 type Inspection={state:"waiting"|"read"|"listed"|"unavailable";id?:string;names?:string[];text?:string;matches?:boolean;truncated?:boolean};
 type Snapshot={rows:RequestRow[];events:AuditEvent[];inspection:Inspection};
 
-export function Recovery({row,events}:{row:RequestRow;events:AuditEvent[]}) {
- const related=events.filter(e=>e.request_id===row.id);
- return <section className="alert recovery" role="alert">
+type Drain={worker:string;active_here:number;paused:boolean;version:number;provision_loaded:boolean};
+export function DrainCheck({admin,request}:{admin:string;request:typeof api}) {
+ const [snapshot,setSnapshot]=useState<Drain>(),[busy,setBusy]=useState(false),[error,setError]=useState(false);
+ async function check(){
+   setBusy(true);setError(false);setSnapshot(undefined);
+   try{setSnapshot(await request<Drain>("/api/recovery/drain",admin))}
+   catch{setError(true)}
+   finally{setBusy(false)}
+ }
+ return <div className="recovery">
+  <button className="secondary" disabled={busy} onClick={check}>Check local file activity</button>
+  {error&&<p role="alert">Activity unavailable. Do not assume workers have stopped.</p>}
+  {snapshot&&<p>At last check, workspace {snapshot.paused?"paused":"running"} · {snapshot.active_here} active file calls on worker <code>{snapshot.worker}</code>. Check every worker before shutdown. Zero here cannot confirm a global stop.</p>}
+ </div>
+}
+type Evidence={
+ id:string;action:string;seq:number;owner:string|null;attempt:string|null;policy_version:string;
+ activity:"in_flight"|"returned"|"unconfirmed";observed_at:string;claimed_at:string|null;
+ drain:Drain;can_review:boolean;can_retire:boolean;
+ observations:{seq:number;reason:"reviewed_unresolved"|"provision_retired";at:string;actor:string}[];
+};
+const activityText={
+ in_flight:"This worker is processing the original request.",
+ returned:"Handler returned without a confirmed outcome.",
+ unconfirmed:"Worker activity is unconfirmed. The operation may still be running."
+};
+
+export function Recovery({row,admin,request}:{row:RequestRow;admin:string;request:typeof api}) {
+ const [detail,setDetail]=useState<Evidence>(),[busy,setBusy]=useState(false);
+ const [error,setError]=useState(""),[confirmed,setConfirmed]=useState(false);
+ async function inspect(reason?:"reviewed_unresolved"|"provision_retired"){
+   if(busy)return;
+   setBusy(true);setError("");
+   const body=reason&&detail?{reason,expected_seq:detail.seq,
+     ...(reason==="provision_retired"?{runtime_version:detail.drain.version,offline_confirmed:confirmed}:{})}:undefined;
+   try{
+     const data=await request<Evidence>("/api/recovery/"+encodeURIComponent(row.id),admin,body?"POST":"GET",body);
+     setDetail(data);
+   }catch{
+     setDetail(undefined);
+     setError("Evidence unavailable or changed. Refresh the original request and check its audit history.");
+   }finally{setConfirmed(false);setBusy(false)}
+ }
+ return <section className="alert recovery">
   <h2>Outcome unknown · Do not retry</h2>
-  <p>Request <code>{row.id}</code> may still be running or may have stopped after approval.</p>
-  <p>{related.some(e=>e.event==="tool.claimed")?"The gateway recorded a claim before dispatch.":"No claim is visible in this audit window."} A claim does not confirm creation.</p>
-  <p>Refresh the original record and inspect its audit events. Matching bytes or a missing file cannot settle this request. If it stays unresolved, leave it for operator review and retire this disposable directory.</p>
+  <p>{row.action} · <code>{row.id}</code></p>
+  <p>A claim does not prove completion. Matching bytes or a missing file cannot settle this request.</p>
+  <button className="secondary" disabled={busy} onClick={()=>inspect()}>{detail?"Refresh evidence":"Inspect recovery"}</button>
+  {error&&<p role="alert">{error}</p>}
+  {detail&&<>
+   <p><strong>{activityText[detail.activity]}</strong></p>
+   <p>Observed {new Date(detail.observed_at).toLocaleString()} · Policy {detail.policy_version}</p>
+   <p>{detail.claimed_at?"Claim recorded "+new Date(detail.claimed_at).toLocaleString():"No unique claim on record"}</p>
+   <p>Attempt <code>{detail.attempt||"unknown"}</code> · Owner <code>{detail.owner||"unknown"}</code></p>
+   <details><summary>Check before taking workers offline</summary>
+    <p>Workspace {detail.drain.paused?"paused":"running"} · Active file calls here: {detail.drain.active_here}</p>
+    <p>Responding worker <code>{detail.drain.worker}</code></p>
+    <p>Pause the workspace. Check each worker directly and wait for active calls to finish. Block restarts and confirm all original workers have stopped before retiring the disposable directory. A zero count here cannot confirm other workers stopped.</p>
+    <p>Record retirement only from a paused review instance without the file provision.</p>
+   </details>
+   {detail.observations.map(item=><p key={item.seq}>
+     <strong>{item.reason==="reviewed_unresolved"?"Reviewed, still unresolved":"Operator reported provision retired"}</strong>
+     <br/>#{item.seq} · {new Date(item.at).toLocaleString()} · Operator {item.actor}
+   </p>)}
+   {(detail.can_review||detail.can_retire)&&<p>Observations add to the audit trail. They never change the outcome or run the tool.</p>}
+   {detail.can_review&&<button className="secondary" disabled={busy} onClick={()=>inspect("reviewed_unresolved")}>Record unresolved review</button>}
+   {detail.can_retire&&<div>
+    <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirmed all original workers stopped and the provision was retired.</label>
+    <button className="secondary" disabled={busy||!confirmed} onClick={()=>inspect("provision_retired")}>Record retirement</button>
+   </div>}
+  </>}
  </section>
 }
 
@@ -79,7 +143,7 @@ export function Operator({ticket,request}:{ticket:string;request:typeof api}) {
   <div className="reviewTitle"><div><h1>Operator review</h1><p className="muted">School supplies · {session.mode==="scripted"?"Scripted proposal":"Interactive agent proposal"} · Generated fixtures</p></div>
     <span role="status" className={"badge "+(pending&&remaining?"warn":row.status==="executed"?"good":"bad")}>{status}</span></div>
   {error&&<div className="alert">{error}</div>}
-  {unknown&&<Recovery row={row} events={snapshot.events}/>}
+  {unknown&&<Recovery key={row.id} row={row} admin={session.admin} request={request}/>}
   <div className="reviewGrid">
    <div>
     <section className="panel">
@@ -106,7 +170,7 @@ export function Operator({ticket,request}:{ticket:string;request:typeof api}) {
       <p>{String(e.details.action||"")} · {String(e.details.outcome||e.details.decision||"")}</p>
       <small>{e.request_id?.slice(0,8)} · {new Date(e.created_at).toLocaleTimeString()} {e.details.reason?" · "+String(e.details.reason):""}</small>
     </li>)}</ol>
-    <p className="small">A claim records the start of dispatch. Check the latest request state for the outcome.</p>
+    <p className="small">A claim records permission to dispatch. Check the latest request state for the outcome.</p>
    </section>
   </div>
  </div>

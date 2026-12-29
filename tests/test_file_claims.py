@@ -1,5 +1,6 @@
 """Durable filesystem boundary, using two independent gateway connection pools."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import patch
@@ -45,7 +46,9 @@ class FileClaims(unittest.TestCase):
         files = FileDemo.provision(ws, folder)
         self.path = files.root / "fixture.txt"
         self.now = int(time.time())
-        self.clients = [self.enterContext(TestClient(create_app(db, root, files=files, clock=lambda: self.now)))
+        self.db, self.root = db, root
+        self.servers = self.enterContext(ExitStack())
+        self.clients = [self.servers.enter_context(TestClient(create_app(db, root, files=files, clock=lambda: self.now)))
                         for _ in range(2)]
         self.sdk = [self.enterContext(local_sdk(api, token)) for api in self.clients]
         self.handle = self.sdk[0].prepare("file.create", tool_args={"name": self.path.name, "content": "test"})
@@ -62,6 +65,122 @@ class FileClaims(unittest.TestCase):
     def events(self, rid):
         rows = self.clients[1].get("/api/audit", headers=self.admin).raise_for_status().json()
         return [e["event"] for e in reversed(rows) if e["request_id"] == rid]
+
+    def test_live_owner_peer_and_local_drain(self):
+        rid = self.sdk[0].submit(self.handle)["id"]
+        url = "/api/recovery/" + rid
+        entered, release = Event(), Event()
+        original = FileDemo.run
+
+        def block(files, action, args):
+            entered.set()
+            if not release.wait(12):
+                raise AssertionError("stalled handler")
+            return original(files, action, args)
+
+        owner, peer = self.clients
+        with patch.object(FileDemo, "run", block), ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.approve, rid)
+            try:
+                self.assertTrue(entered.wait(5))
+                live = owner.get(url, headers=self.admin).raise_for_status().json()
+                self.assertEqual(live["activity"], "in_flight")
+                remote = peer.get(url, headers=self.admin).raise_for_status().json()
+                self.assertEqual(remote["activity"], "unconfirmed")
+                self.assertEqual(live["attempt"], remote["attempt"])
+                self.assertEqual(live["owner"], remote["owner"])
+                self.pause()
+                for api, count in ((owner, 1), (peer, 0)):
+                    drain = api.get("/api/recovery/drain", headers=self.admin).raise_for_status().json()
+                    self.assertTrue(drain["paused"])
+                    self.assertEqual(drain["active_here"], count)
+                    self.assertEqual(drain["worker"] == live["owner"], bool(count))
+                body = {"expected_seq": live["seq"], "reason": "reviewed_unresolved"}
+                self.assertEqual(owner.post(url, headers=self.admin, json=body).status_code, 409)
+                # A peer may record only an inconclusive observation. It cannot fence the owner.
+                self.assertEqual(peer.post(url, headers=self.admin, json=body).status_code, 200)
+            finally:
+                release.set()
+            self.assertEqual(job.result().json()["status"], "executed")
+        self.assertEqual(self.path.read_bytes(), b"test")
+        self.assertEqual(self.events(rid)[-2:], ["recovery.observed", "tool.executed"])
+        self.assertEqual(peer.post(url, headers=self.admin, json=body).status_code, 409)
+        self.assertEqual(owner.get("/api/recovery/drain", headers=self.admin).json()["active_here"], 0)
+
+    def test_recovery_privacy_scope_and_concurrent_annotations(self):
+        rid = self.sdk[0].submit(self.handle)["id"]
+        url = "/api/recovery/" + rid
+        api = self.clients[0]
+        with patch.object(FileDemo, "run", side_effect=TimeoutError("sensitive-fixture")):
+            original = self.approve(rid).json()
+        before = self.events(rid)
+        detail = api.get(url, headers=self.admin).raise_for_status().json()
+        self.assertEqual(detail["activity"], "returned")
+        self.assertTrue(detail["attempt"])
+        self.assertFalse(detail["can_retire"])
+        body = {"expected_seq": detail["seq"], "reason": "reviewed_unresolved"}
+        _, other_admin, _ = bootstrap(self.db, self.root)
+        for headers, status in ((self.auth, 401), (other_admin, 404)):
+            self.assertEqual(api.get(url, headers=headers).status_code, status)
+            self.assertEqual(api.post(url, headers=headers, json=body).status_code, status)
+        for extra in ({"notes": "sensitive-fixture"}, {"reason": "executed"}, {"expected_seq": True}):
+            rejected = api.post(url, headers=self.admin, json=body | extra)
+            self.assertEqual(rejected.status_code, 422)
+            self.assertNotIn("sensitive-fixture", rejected.text)
+        self.assertEqual(self.events(rid), before)
+        with patch.object(FileDemo, "run", side_effect=AssertionError("redispatch")), ThreadPoolExecutor(2) as pool:
+            def observe(client):
+                return client.post(url, headers=self.admin, json=body).status_code
+            self.assertEqual(sorted(pool.map(observe, self.clients)), [200, 409])
+            self.assertEqual(observe(api), 409)
+            self.assertEqual(self.sdk[0].submit(self.handle), original)
+        self.assertEqual(self.events(rid), before + ["recovery.observed"])
+        updated = api.get(url, headers=self.admin).json()
+        self.assertEqual(updated["observations"][0]["reason"], body["reason"])
+        for data in (updated, api.get("/api/audit/evidence", headers=self.admin).json()):
+            for value in ("fixture.txt", "sensitive-fixture", self.handle.request_key, self.auth["Authorization"][7:]):
+                self.assertNotIn(value, str(data))
+
+    def test_legacy_unknown_has_no_inferred_owner(self):
+        from app.main import audit
+
+        def legacy(con, workspace, rid, event, actor, details, at):
+            audit(con, workspace, rid, event, actor,
+                  {k: v for k, v in details.items() if k not in {"attempt", "owner"}}, at)
+
+        rid = self.sdk[0].submit(self.handle)["id"]
+        with patch("app.main.audit", legacy), patch.object(FileDemo, "run", side_effect=TimeoutError()):
+            self.assertEqual(self.approve(rid).json()["status"], "outcome_unknown")
+        self.pause()
+        with TestClient(create_app(self.db, self.root)) as reviewer:
+            result = reviewer.get("/api/recovery/"+rid, headers=self.admin).raise_for_status().json()
+            self.assertIsNone(result["attempt"])
+            self.assertEqual(result["activity"], "unconfirmed")
+            self.assertFalse(result["can_retire"])
+
+    def test_offline_retirement_is_only_an_attestation(self):
+        rid = self.sdk[0].submit(self.handle)["id"]
+        url = "/api/recovery/" + rid
+        with patch.object(FileDemo, "run", side_effect=TimeoutError()):
+            self.approve(rid)
+        live = self.clients[0]
+        before = live.get(url, headers=self.admin).raise_for_status().json()
+        body = {"expected_seq": before["seq"], "reason": "provision_retired",
+                "runtime_version": before["drain"]["version"], "offline_confirmed": True}
+        self.assertEqual(live.post(url, headers=self.admin, json=body).status_code, 409)
+        self.pause()
+        body["runtime_version"] += 1
+        self.assertEqual(live.post(url, headers=self.admin, json=body).status_code, 409)
+        self.servers.close()
+        with TestClient(create_app(self.db, self.root)) as offline:
+            self.assertTrue(offline.get(url, headers=self.admin).json()["can_retire"])
+            for extra in ({"runtime_version": 1}, {"offline_confirmed": False}):
+                self.assertEqual(offline.post(url, headers=self.admin, json=body | extra).status_code, 409)
+            response = offline.post(url, headers=self.admin, json=body).raise_for_status().json()
+            self.assertEqual(response["status"], "outcome_unknown")
+            self.assertEqual(response["observations"][0]["reason"], "provision_retired")
+            self.assertFalse(response["can_retire"])
+            self.assertFalse(self.path.exists())
 
     def test_observe_claim_and_pause_during_io(self):
         original = FileDemo.run
@@ -200,6 +319,8 @@ class FileClaims(unittest.TestCase):
                                                            headers=self.auth)
                         self.assertEqual(response.status_code, 503)
                     self.assertEqual(calls, [action] if stage == 2 else [])
+                    self.assertEqual(self.clients[0].get("/api/recovery/drain", headers=self.admin)
+                                     .raise_for_status().json()["active_here"], 0)
                     self.assertEqual(path.exists(), create and stage == 2)
                     record = self.sdk[1].reconcile(handle)
                     if stage == 1 and not lost:

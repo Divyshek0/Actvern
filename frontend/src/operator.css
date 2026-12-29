@@ -20,5 +20,10 @@
 .review li span{float:right;color:var(--muted);margin-right:8px}
 .review li p{font-size:13px;color:#cbd6e4}
 .recovery{overflow-wrap:anywhere}
-.recovery p{margin:6px 0}
+.recovery p{margin:8px 0}
+.recovery details{padding:10px 0;border-block:1px solid var(--line);margin:12px 0}
+.recovery summary{cursor:pointer;font-weight:600}
+.recovery button{margin:6px 0;white-space:normal}
+.recovery label{display:block}
+.recovery input[type=checkbox]{width:auto}
 @media(max-width:760px){.reviewGrid{grid-template-columns:1fr}.review{padding:16px}.review .panel{padding:16px}.reviewTop .eyebrow{display:none}.reviewTitle .badge{margin-left:0}}
