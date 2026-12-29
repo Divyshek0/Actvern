@@ -51,6 +51,16 @@ class FailurePaths(unittest.TestCase):
         self.assertEqual([e["event"] for e in self.audit() if e["request_id"]==held["id"]],
                          ["tool.executed","approval.granted","policy.evaluated"])
 
+    def test_customer_commit_failure_is_atomic(self):
+        from sqlalchemy.engine import Connection
+        rid = self.act("customer.update", status="inactive").json()["id"]
+        with patch.object(Connection, "commit", side_effect=OperationalError("fault", {}, Exception())):
+            response = self.client.post("/api/approvals/"+rid, headers=self.admin, json={"approve": True})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.client.get("/api/actions/"+rid, headers=self.agent).json()["status"], "pending")
+        self.assertEqual(self.act("customer.read", "verify-rollback").json()["result"]["status"], "active")
+        self.assertEqual([e["event"] for e in self.audit() if e["request_id"] == rid], ["policy.evaluated"])
+
     def test_lost_response_restart_and_late_replay(self):
         token = self.agent["Authorization"].split()[1]
         recorded = []

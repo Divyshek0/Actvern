@@ -223,7 +223,7 @@ class FileTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_crash_boundaries(self):
-        for phase in ("before","after","committed"):
+        for phase in ("claimed","before","partial","after","committed"):
             name = phase+".txt"
             handle = self.sdk.prepare("file.create",tool_args={**self.args,"name":name})
             rid = self.sdk.submit(handle)["id"]
@@ -233,7 +233,11 @@ class FileTests(unittest.TestCase):
                                     timeout=45,capture_output=True)
             self.assertEqual(result.returncode,77,result.stderr[-500:])
             path = self.files.root/name
-            self.assertEqual(path.exists(),phase!="before")
+            self.assertEqual(path.exists(),phase not in {"claimed", "before"})
+            marker = self.files.root/(phase+".calls")
+            self.assertEqual(marker.read_bytes() if marker.exists() else b"", b"" if phase=="claimed" else b"1")
+            if phase=="partial":
+                self.assertEqual(path.read_bytes(),self.args["content"][:2].encode())
             if phase=="before":
                 path.write_text(self.args["content"],encoding="ascii")  # matching bytes prove nothing
             with TestClient(create_app(self.db,self.root,files=self.files)) as app, local_sdk(app,self.token) as sdk:
@@ -249,13 +253,30 @@ if __name__=="__main__":
     db,root,config,admin,rid,phase = json.load(sys.stdin)
     config["root"] = Path(config["root"])
     original = FileDemo.run
+    from sqlalchemy.engine import Connection
+    commit = Connection.commit
+    def stop_after_claim(con):
+        commit(con)
+        if phase=="claimed":
+            os._exit(77)
+
     def crash(self,action,args):
+        with (self.root/(phase+".calls")).open("ab") as marker:
+            marker.write(b"1")
+        if phase=="partial":
+            write = os.write
+            def partial(fd, raw):
+                write(fd, raw[:2])
+                os._exit(77)
+            with patch("app.file_demo.os.write",partial):
+                return original(self,action,args)
         if phase=="before":
             os._exit(77)
         value = original(self,action,args)
         if phase=="after":
             os._exit(77)
         return value
-    with patch.object(FileDemo,"run",crash), TestClient(create_app(db,root,files=FileDemo(**config))) as app:
-        app.post("/api/approvals/"+rid,headers=admin,json={"approve":True}).raise_for_status()
+    with TestClient(create_app(db,root,files=FileDemo(**config))) as app:
+        with patch.object(FileDemo,"run",crash), patch.object(Connection,"commit",stop_after_claim):
+            app.post("/api/approvals/"+rid,headers=admin,json={"approve":True}).raise_for_status()
         os._exit(77)

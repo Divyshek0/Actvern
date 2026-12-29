@@ -359,10 +359,36 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
         material = [files.generation, workspace, request_id, action, args]
         return json.dumps({"binding":token_hash(json.dumps(material))})
 
-    def execute_tool(con, row, at):
+    def claim_file(con, row, at, agent, admin=None):
+        """Consume permission in the caller's transaction. Never dispatch from lookup."""
+        workspace, rid = row["workspace_id"], row["id"]
+        seal = binding(workspace, rid, row["action"], row["tool_args"])
+        scope = scoped_request(workspace, rid)
+        if admin is None:
+            if row["status"] != "authorized" or row["action"] == "file.create":
+                raise HTTPException(409, "File action requires approval")
+        elif row["status"] != "pending" or row["result"] != seal:
+            raise HTTPException(409, "Intent changed")
+        changed = con.execute(update(requests).where(
+            scope, requests.c.status == row["status"]
+        ).values(status="outcome_unknown", result=seal))
+        if changed.rowcount != 1:
+            raise HTTPException(409, "Request already claimed")
+        audit(con, workspace, rid, "tool.claimed", row["agent_id"],
+              {"action":row["action"], "policy_version":row["policy_version"],
+               "outcome":"outcome_unknown"}, at)
+        # Locks protect authority changes, but time can advance during the writes.
+        now = current_time()
+        if agent["expires_at"] <= now:
+            raise HTTPException(401, "Agent credential expired")
+        if admin is not None and min(admin["expires_at"], row["approval_expires_at"]) <= now:
+            raise HTTPException(409, "Approval or administrator expired")
+        return seal
+
+    def run_claimed_file(row, seal):
+        # Only the stack frame that saw a successful commit can reach this call.
+        # A subsequent pause cannot cancel it. No connection is held during I/O.
         action = row["action"]
-        if action not in FILE_ACTIONS:
-            return execute_mock(con,row,at)
         started = time.perf_counter()
         workspace, rid = row["workspace_id"], row["id"]
         result = None
@@ -375,11 +401,22 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
         except (OSError, ValueError):
             if action == "file.create":
                 status = "outcome_unknown"
-        con.execute(update(requests).where(scoped_request(workspace,rid)).values(
-            status=status, result=json.dumps(result) if result is not None else None))
-        audit(con,workspace,rid,"tool."+status,row["agent_id"],
-              {"action":action,"policy_version":row["policy_version"],"outcome":status,
-               "duration_ms":round((time.perf_counter()-started)*1000,3)},at)
+        duration = round((time.perf_counter() - started) * 1000, 3)
+        # Record even if authority changed while the operation was in flight.
+        # Failure here leaves the committed claim. Never invoke the handler again.
+        with store.transaction() as con:
+            scope = scoped_request(workspace, rid)
+            changed = con.execute(update(requests).where(
+                scope, requests.c.status == "outcome_unknown", requests.c.result == seal,
+                requests.c.agent_id == row["agent_id"], requests.c.request_key == row["request_key"],
+                requests.c.action == action, requests.c.tool_args == row["tool_args"]
+            ).values(status=status, result=json.dumps(result) if result is not None else None))
+            if changed.rowcount != 1:
+                raise HTTPException(409, "File claim changed. Inspect the original request.")
+            audit(con, workspace, rid, "tool."+status, row["agent_id"],
+                  {"action":action, "policy_version":row["policy_version"], "outcome":status,
+                   "duration_ms":duration}, current_time())
+            return render(con.execute(select(requests).where(scope)).mappings().one())
 
     @app.get("/api/agent/tools")
     def discover_tools(authorization:str|None=Header(default=None)):
@@ -444,9 +481,13 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
                   {"decision":decision,"reason":reason,"outcome":status,
                    "duration_ms":round((time.perf_counter()-started)*1000, 3),"action":payload.action,"policy_version":version},at)
             row=con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one()
-            if decision==Decision.ALLOW:
-                execute_tool(con,row,at)
-            return render(con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one())
+            if decision != Decision.ALLOW:
+                return render(row)
+            if row["action"] not in FILE_ACTIONS:
+                execute_mock(con,row,at)
+                return render(con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one())
+            seal = claim_file(con, row, at, agent)
+        return run_claimed_file(row, seal)
 
     @app.post("/api/actions")
     def request_action(payload: Action, authorization: str | None = Header(default=None)):
@@ -512,14 +553,6 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
 
     @app.post("/api/approvals/{request_id}")
     def resolve(request_id:str,payload:Resolution,authorization:str|None=Header(default=None)):
-        record = resolve_locked(request_id, payload, authorization)
-        if record["status"] != "outcome_unknown":
-            return record
-        # Only this successful claimant continues. No restart or retry can enter
-        # the second stage through the public endpoint.
-        return resolve_locked(request_id, payload, authorization, claimed=True)
-
-    def resolve_locked(request_id, payload, authorization, *, claimed=False):
         with store.transaction() as con:
             at=current_time()
             admin=authenticate_admin(con,authorization,at)
@@ -531,10 +564,8 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
             agent=con.execute(select(agents).where(and_(agents.c.workspace_id==workspace_id,agents.c.id==candidate["agent_id"]))
                               .with_for_update()).mappings().first()
             row=con.execute(select(requests).where(scope).with_for_update()).mappings().one()
-            if row["status"] != ("outcome_unknown" if claimed else "pending"):
+            if row["status"] != "pending":
                 raise HTTPException(409,"Request not pending")
-            if claimed and row["action"] != "file.create":
-                raise HTTPException(409,"Intent changed")
             policy=current_policy(con,workspace_id)
             runtime=current_runtime(con,workspace_id)
             at=current_time()
@@ -553,15 +584,16 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
                 reason="rejected" if not payload.approve else "expired" if row["approval_expires_at"]<=at else "runtime paused or reset" if runtime["paused"] or row["runtime_epoch"]!=runtime["epoch"] else "authorization changed"
                 con.execute(update(requests).where(scope).values(status="denied", result=None))
                 audit(con,workspace_id,request_id,"approval.denied",admin["id"],{**trace,"reason":reason,"outcome":"denied"},at)
-            else:
-                if not claimed:
-                    audit(con,workspace_id,request_id,"approval.granted",admin["id"],{**trace,"outcome":"approved"},at)
-                if row["action"]=="file.create" and not claimed:
-                    con.execute(update(requests).where(scope).values(status="outcome_unknown"))
-                    audit(con,workspace_id,request_id,"tool.claimed",agent["id"],{**trace,"outcome":"outcome_unknown"},at)
-                else:
-                    execute_tool(con,row,at)
-            return render(con.execute(select(requests).where(scope)).mappings().one())
+                return render(con.execute(select(requests).where(scope)).mappings().one())
+
+            audit(con,workspace_id,request_id,"approval.granted",admin["id"],{**trace,"outcome":"approved"},at)
+            if row["action"] not in FILE_ACTIONS:
+                execute_mock(con,row,at)
+                return render(con.execute(select(requests).where(scope)).mappings().one())
+            # Agent, request, policy, runtime and administrator remain locked until
+            # commit. The expiry and provision checks above authorize this claim.
+            seal = claim_file(con, row, at, agent, admin)
+        return run_claimed_file(row, seal)
 
     @app.get("/api/audit")
     def history(authorization: str | None = Header(default=None)):

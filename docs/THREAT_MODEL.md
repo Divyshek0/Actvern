@@ -59,6 +59,37 @@ untrusted tools with external side effects.
 | Local credential or database theft | Current-user DPAPI storage, hashed application tokens, private local data directory | Same-user malware, unlocked account access, backup copies, and disk remnants remain exposed |
 | Malicious remote exposure | Loopback-only launcher and origin/host checks | Reverse proxy/TLS/public deployment is unsupported; network exposure outside this model is unsafe |
 
+## M2a filesystem claim boundary
+
+Every file list, read and approved create consumes authorization in a short
+transaction. A direct read or list uses the admission transaction. A held
+operation rechecks the administrator, membership, agent, grants, policy,
+runtime and credential epochs, deadline and exact provision binding while
+locked. Only the original caller that observed a successful claim commit
+can enter the handler. There is no separate dispatch gate or background
+worker. A pause or revocation committed before the claim blocks it.
+**A pause cannot cancel an already claimed operation**, even if OS I/O has
+not started. Later changes cannot suppress recording a result.
+
+The claim and `tool.claimed` event commit together. Direct and approval-held
+list/read now emit this event before their ordinary result event. Create
+keeps its existing claim event. No database transaction spans filesystem
+I/O. Result and audit commit together against the outstanding claim and
+original intent. Synthetic customer operations, time and arithmetic retain
+their single transaction.
+
+While a handler runs, a scoped duplicate, SDK lookup or MCP status check
+returns the same ID, `outcome_unknown` and no result. The dashboard keeps the
+request in review. This state proves neither a crash nor an effect. If the
+claim acknowledgement is lost, the caller stops without invoking. A crash
+or failed result commit can leave the same state after a partial or complete
+write. A lost result acknowledgement may instead leave a committed result.
+Inspect the original record. Never replay, take over an old claim, or infer
+success from matching bytes. Repeated approvals conflict. There is no
+worker-liveness detection, automatic recovery or manual outcome override.
+The disposable directory remains outside the database and is not an OS
+sandbox. Restore cannot reconstruct missing effects.
+
 ## Out of scope
 
 Public or multi-tenant hosting, TLS termination, hostile operating-system
