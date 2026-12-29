@@ -11,7 +11,6 @@ import tempfile
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-FILE_ACTIONS = {"file.list", "file.read", "file.create"}
 NAME = r"^[a-z][a-z0-9_-]{0,39}\.txt$"
 LIMIT = 4096
 RESERVED = {"con", "prn", "aux", "nul"} | {f"{p}{i}" for p in ("com","lpt") for i in range(10)}

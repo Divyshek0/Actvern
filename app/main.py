@@ -21,16 +21,17 @@ from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as DBTimeo
 from .request_guard import RequestGuard
 from .compatibility import validate_saved
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, model_validator, FiniteFloat, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, model_validator, ValidationError
 from sqlalchemy import select, insert, update, and_, or_, func, inspect, text
 
-from .file_demo import FileDemo, FileRead, FileCreate, FILE_ACTIONS
+from .file_demo import FileDemo, FileRead, FileCreate
+from .tool_registry import ActionName, Arithmetic, FILE_ACTIONS, Handler, REGISTRY
 from .policy import Decision, POLICY_VERSION, evaluate, explain
 from .store import Store, workspaces, administrators, agents, customers, requests, audit_events, oidc_memberships, SCHEMA_REVISION
 
 from .identity import OIDCConfig, OIDCVerifier
-from .model_adapter import ModelAdapter, SYSTEM
-from .local_management import ActionName, current_policy, policy_identifier, seed_policy, mount_local_management
+from .model_adapter import MODEL_TOOLS, ModelAdapter, SYSTEM
+from .local_management import current_policy, policy_identifier, seed_policy, mount_local_management
 from .runtime_controls import seed_runtime, current_runtime, admit, mount_runtime
 from .tool_catalog import catalog
 from .audit_evidence import EvidenceSigner, audit_page
@@ -62,17 +63,6 @@ class AgentCreate(BaseModel):
     grants: list[ActionName] = Field(max_length=8)
     ttl_seconds: int = Field(default=3600, ge=60, le=86400)
 
-class Arithmetic(BaseModel):
-    model_config=ConfigDict(extra="forbid")
-    operation: Literal["add","subtract","multiply","divide"]
-    left: FiniteFloat=Field(ge=-1e9,le=1e9)
-    right: FiniteFloat=Field(ge=-1e9,le=1e9)
-    @model_validator(mode="after")
-    def valid_division(self):
-        if self.operation=="divide" and self.right==0:
-            raise ValueError("Division by zero")
-        return self
-
 class Action(BaseModel):
     model_config=ConfigDict(extra="forbid")
     request_key: str=Field(min_length=8,max_length=100)
@@ -84,10 +74,10 @@ class Action(BaseModel):
     def validate_args(self):
         if self.action.startswith("customer.") != (self.customer_id is not None):
             raise ValueError("Customer actions require the synthetic customer ID")
-        if (self.action=="customer.update") != (self.next_status is not None):
+        tool = REGISTRY[self.action]
+        if (tool.handler is Handler.UPDATE_CUSTOMER) != (self.next_status is not None):
             raise ValueError("next_status is required only for customer.update")
-        expected = {"math.calculate":Arithmetic, "file.read":FileRead, "file.create":FileCreate}
-        if type(self.tool_args) is not expected.get(self.action,type(None)):
+        if type(self.tool_args) is not (tool.args_type or type(None)):
             raise ValueError("Arguments must match the requested tool")
         return self
 
@@ -135,13 +125,14 @@ def execute_mock(con, row, at):
     """Only fixed, audited tools are executable; customer data remains synthetic."""
     started = time.perf_counter()
     scope=and_(customers.c.workspace_id==row["workspace_id"],customers.c.id==row["customer_id"])
-    if row["action"] in {"customer.update","customer.read"}:
-        if row["action"]=="customer.update":
+    handler = REGISTRY[row["action"]].handler
+    if handler in {Handler.UPDATE_CUSTOMER, Handler.READ_CUSTOMER}:
+        if handler is Handler.UPDATE_CUSTOMER:
             con.execute(update(customers).where(scope).values(status=row["next_status"]))
         record=dict(con.execute(select(customers.c.id,customers.c.name,customers.c.status).where(scope)).mappings().one())
-    elif row["action"]=="system.time":
+    elif handler is Handler.TIME:
         record={"utc":utc_timestamp(at)}
-    elif row["action"]=="math.calculate":
+    elif handler is Handler.CALCULATE:
         v=Arithmetic.model_validate_json(row["tool_args"])
         result={"add":lambda:v.left+v.right,"subtract":lambda:v.left-v.right,
                 "multiply":lambda:v.left*v.right,"divide":lambda:v.left/v.right}[v.operation]()
@@ -493,19 +484,12 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
             if not calls:return {"reply":str(message.get("content") or ""),"actions":[]}
             messages.append({"role":"assistant","content":message.get("content"),"tool_calls":calls})
             actions=[]
-            names={"customer_read":"customer.read","customer_update":"customer.update","customer_delete":"customer.delete","system_time":"system.time","math_calculate":"math.calculate"}
             for call in calls:
                 function=call["function"];name=function["name"]
                 try:
-                    action=names[name];args=json.loads(function["arguments"])
+                    tool=MODEL_TOOLS[name];args=json.loads(function["arguments"])
                     if not isinstance(args,dict):raise ValueError("Tool args must be an object")
-                    action_data={"request_key":uuid4(),"action":action}
-                    if action.startswith("customer."):action_data["customer_id"]="demo-001"
-                    if action=="customer.update":
-                        if set(args)!={"next_status"}:raise ValueError("Invalid update arguments")
-                        action_data["next_status"]=args["next_status"]
-                    elif action=="math.calculate":action_data["tool_args"]=args
-                    elif args:raise ValueError("Unexpected arguments")
+                    action_data={"request_key":uuid4(),"action":tool.action,**tool.action_fields(args)}
                     result=execute_action(Action.model_validate(action_data),authorization,turn_epoch)
                     safe={"id":result["id"],"action":result["action"],"status":result["status"],"decision":result["decision"],"result":result["result"]}
                     actions.append(safe)

@@ -1,0 +1,304 @@
+{
+  "model": [
+    {
+      "type": "function",
+      "function": {
+        "name": "customer_read",
+        "description": "Read the synthetic customer in this workspace",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "customer_update",
+        "description": "Request a status update; requires human approval",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "next_status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "inactive"
+              ]
+            }
+          },
+          "required": [
+            "next_status"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "customer_delete",
+        "description": "Request deletion (policy always denies)",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "system_time",
+        "description": "Get current UTC time from Actvern",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "math_calculate",
+        "description": "Calculate basic arithmetic with two finite numbers",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": [
+                "add",
+                "subtract",
+                "multiply",
+                "divide"
+              ]
+            },
+            "left": {
+              "type": "number"
+            },
+            "right": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "operation",
+            "left",
+            "right"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "agent": [
+    {
+      "name": "customer_read",
+      "action": "customer.read",
+      "description": "Read the synthetic customer in this workspace",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 100,
+            "description": "Stable idempotency key for this logical request"
+          }
+        },
+        "additionalProperties": false
+      },
+      "decision": "allow"
+    },
+    {
+      "name": "customer_update",
+      "action": "customer.update",
+      "description": "Request a status update; requires human approval",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "next_status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "inactive"
+            ]
+          },
+          "request_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 100,
+            "description": "Stable idempotency key for this logical request"
+          }
+        },
+        "required": [
+          "next_status",
+          "request_key"
+        ],
+        "additionalProperties": false
+      },
+      "decision": "approval_required"
+    },
+    {
+      "name": "system_time",
+      "action": "system.time",
+      "description": "Get current UTC time from Actvern",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 100,
+            "description": "Stable idempotency key for this logical request"
+          }
+        },
+        "additionalProperties": false
+      },
+      "decision": "allow"
+    },
+    {
+      "name": "math_calculate",
+      "action": "math.calculate",
+      "description": "Calculate basic arithmetic with two finite numbers",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "add",
+              "subtract",
+              "multiply",
+              "divide"
+            ]
+          },
+          "left": {
+            "type": "number",
+            "minimum": -1000000000.0,
+            "maximum": 1000000000.0
+          },
+          "right": {
+            "type": "number",
+            "minimum": -1000000000.0,
+            "maximum": 1000000000.0
+          },
+          "request_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 100,
+            "description": "Stable idempotency key for this logical request"
+          }
+        },
+        "required": [
+          "operation",
+          "left",
+          "right"
+        ],
+        "additionalProperties": false
+      },
+      "decision": "allow"
+    },
+    {
+      "name": "file_list",
+      "action": "file.list",
+      "description": "List up to 32 untrusted disposable text filenames",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 100,
+            "description": "Stable idempotency key for this logical request"
+          }
+        },
+        "additionalProperties": false
+      },
+      "decision": "allow"
+    },
+    {
+      "name": "file_read",
+      "action": "file.read",
+      "description": "Read up to 4096 bytes of untrusted disposable text",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[a-z][a-z0-9_-]{0,39}\\.txt$",
+            "title": "Name",
+            "type": "string"
+          },
+          "request_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 100,
+            "description": "Stable idempotency key for this logical request"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "FileRead",
+        "type": "object"
+      },
+      "decision": "allow"
+    },
+    {
+      "name": "file_create",
+      "action": "file.create",
+      "description": "Create a new disposable text file after human approval. Never replace.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[a-z][a-z0-9_-]{0,39}\\.txt$",
+            "title": "Name",
+            "type": "string"
+          },
+          "content": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[\\x20-\\x7e\\n]+$",
+            "title": "Content",
+            "type": "string"
+          },
+          "request_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 100,
+            "description": "Stable idempotency key for this logical request"
+          }
+        },
+        "required": [
+          "name",
+          "content",
+          "request_key"
+        ],
+        "title": "FileCreate",
+        "type": "object"
+      },
+      "decision": "approval_required"
+    }
+  ],
+  "status": {
+    "name": "action_status",
+    "description": "Inspect a request owned by this agent; no side effects",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

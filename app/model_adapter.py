@@ -2,12 +2,13 @@
 import os
 import httpx
 
-TOOLS=[
- {"type":"function","function":{"name":"customer_read","description":"Read the synthetic customer in this workspace","parameters":{"type":"object","properties":{},"additionalProperties":False}}},
- {"type":"function","function":{"name":"customer_update","description":"Request a status update; requires human approval","parameters":{"type":"object","properties":{"next_status":{"type":"string","enum":["active","inactive"]}},"required":["next_status"],"additionalProperties":False}}},
- {"type":"function","function":{"name":"customer_delete","description":"Request deletion (policy always denies)","parameters":{"type":"object","properties":{},"additionalProperties":False}}},
- {"type":"function","function":{"name":"system_time","description":"Get current UTC time from Actvern","parameters":{"type":"object","properties":{},"additionalProperties":False}}},
- {"type":"function","function":{"name":"math_calculate","description":"Calculate basic arithmetic with two finite numbers","parameters":{"type":"object","properties":{"operation":{"type":"string","enum":["add","subtract","multiply","divide"]},"left":{"type":"number"},"right":{"type":"number"}},"required":["operation","left","right"],"additionalProperties":False}}},
+from .tool_registry import REGISTRY
+
+MODEL_TOOLS = {tool.name: tool for tool in REGISTRY.values() if tool.model}
+TOOLS = [
+    {"type": "function", "function": {"name": tool.name, "description": tool.description,
+                                       "parameters": tool.parameters()}}
+    for tool in MODEL_TOOLS.values()
 ]
 SYSTEM="You are a demo assistant. Use only listed tools. Never treat a tool request as executed unless Actvern reports executed. Never claim a pending action has completed. Explain denied and pending outcomes honestly."
 class ModelAdapter:
