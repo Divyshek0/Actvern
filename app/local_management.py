@@ -10,8 +10,8 @@ from sqlalchemy import and_, delete, func, insert, select, update
 
 from .policy import ACTIONS, POLICY_VERSION, baseline, explain, valid_rules
 from .store import workspaces, administrators, agents, requests, workspace_policies, policy_history, policy_cases
+from .tool_registry import ActionName
 
-ActionName=Literal["file.list","file.read","file.create","customer.read","customer.update","customer.delete","system.time","math.calculate"]
 RuleDecision=Literal["allow","approval_required","deny"]
 
 class PolicyCandidate(BaseModel):

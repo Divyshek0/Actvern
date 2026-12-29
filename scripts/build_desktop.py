@@ -16,7 +16,7 @@ MODULES = (
     "app/__init__", "app/audit_evidence", "app/compatibility", "app/file_demo",
     "app/identity", "app/local_management", "app/main", "app/model_adapter",
     "app/policy", "app/request_guard", "app/runtime_controls", "app/store",
-    "app/tool_catalog", "scripts/local_app", "scripts/local_profile", "scripts/desktop",
+    "app/tool_catalog", "app/tool_registry", "scripts/local_app", "scripts/local_profile", "scripts/desktop",
     "migrations/env", "migrations/versions/0001_workspace_isolated_workspace_schema",
     "migrations/versions/0002_agent_console", "migrations/versions/0003_local_policy",
     "migrations/versions/0004_runtime_controls", "migrations/versions/0005_policy_cases",

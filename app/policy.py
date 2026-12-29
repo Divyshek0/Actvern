@@ -1,20 +1,13 @@
 """Deterministic policy engine. Workspace settings may tighten, never weaken, safety floors."""
-from enum import StrEnum
-from .file_demo import FILE_ACTIONS
-
-class Decision(StrEnum):
-    ALLOW = "allow"
-    APPROVAL = "approval_required"
-    DENY = "deny"
+from .tool_registry import Decision, REGISTRY
 
 POLICY_VERSION = "local-v3"
-ACTIONS=FILE_ACTIONS | {"customer.read","customer.update","customer.delete","system.time","math.calculate"}
+ACTIONS = frozenset(REGISTRY)
 RANK={Decision.ALLOW:0,Decision.APPROVAL:1,Decision.DENY:2}
 
 def baseline(action:str)->Decision:
-    if action in {"file.list","file.read","customer.read","system.time","math.calculate"}:return Decision.ALLOW
-    if action in {"customer.update","file.create"}:return Decision.APPROVAL
-    return Decision.DENY
+    tool = REGISTRY.get(action)
+    return tool.floor if tool else Decision.DENY
 
 def explain(action, granted, rules, next_status=None, update_status=None):
     if action not in ACTIONS or baseline(action) == Decision.DENY:

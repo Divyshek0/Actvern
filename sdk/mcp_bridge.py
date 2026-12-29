@@ -12,13 +12,12 @@ from jsonschema import validate, ValidationError
 from mcp import types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
+from app.tool_registry import REGISTRY
 from sdk.actvern_client import ActvernClient, retry_after
 
 STATUS_SCHEMA={"type":"object","properties":{"request_id":{"type":"string","minLength":36,"maxLength":36}},
                "required":["request_id"],"additionalProperties":False}
-ACTIONS={"file_list":"file.list","file_read":"file.read","file_create":"file.create",
-         "customer_read":"customer.read","customer_update":"customer.update",
-         "system_time":"system.time","math_calculate":"math.calculate"}
+MCP_TOOLS = {tool.name: tool for tool in REGISTRY.values() if tool.mcp}
 
 def result(payload, *, error=False):
     return types.CallToolResult(content=[types.TextContent(type="text",text=json.dumps(payload,ensure_ascii=False))],
@@ -49,7 +48,7 @@ def build_server(client):
             return []
         tools=[types.Tool(name="action_status",description="Inspect a request owned by this agent; no side effects",inputSchema=STATUS_SCHEMA)]
         for item in discovery["tools"]:
-            if item["name"] not in ACTIONS or ACTIONS[item["name"]]!=item["action"]:
+            if item["name"] not in MCP_TOOLS or MCP_TOOLS[item["name"]].action!=item["action"]:
                 continue
             tools.append(types.Tool(name=item["name"],description=item["description"]+" (current policy: "+item["decision"]+")",
                          inputSchema=item["input_schema"]))
@@ -62,22 +61,18 @@ def build_server(client):
             if name=="action_status":
                 validate(args, STATUS_SCHEMA)
                 return result(await asyncio.to_thread(client.status,args["request_id"]))
-            action=ACTIONS.get(name)
-            if action is None:
+            tool=MCP_TOOLS.get(name)
+            if tool is None:
                 return result({"status":"denied","message":"Unknown or unsupported tool"},error=True)
             # Re-discover with the scoped credential. The gateway independently
             # rechecks the latest policy, runtime state, identity and quota at execution.
             discovery=await asyncio.to_thread(client.tools)
-            spec=next((s for s in discovery["tools"] if s["name"]==name and s["action"]==action),None)
+            spec=next((s for s in discovery["tools"] if s["name"]==name and s["action"]==tool.action),None)
             if spec is None:
                 return result({"status":"denied","message":"Tool unavailable under current agent policy or pause state"},error=True)
             validate(args,spec["input_schema"])
             key=args.pop("request_key",None)
-            kwargs={"request_key":key}
-            if name.startswith("customer_"):kwargs["customer_id"]="demo-001"
-            if name=="customer_update":kwargs["next_status"]=args["next_status"]
-            elif name in {"math_calculate","file_read","file_create"}:kwargs["tool_args"]=args
-            data=await asyncio.to_thread(client.request,action,**kwargs)
+            data=await asyncio.to_thread(client.request,tool.action,request_key=key,**tool.action_fields(args))
             return result(data,error=data["status"] in {"denied","outcome_unknown"})
         except ValidationError:
             return result({"status":"error","message":"Invalid arguments for this tool"},error=True)
