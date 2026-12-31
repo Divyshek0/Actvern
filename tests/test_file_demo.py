@@ -242,6 +242,11 @@ class FileTests(unittest.TestCase):
                 path.write_text(self.args["content"],encoding="ascii")  # matching bytes prove nothing
             with TestClient(create_app(self.db,self.root,files=self.files)) as app, local_sdk(app,self.token) as sdk:
                 expected = "executed" if phase=="committed" else "outcome_unknown"
+                if expected == "outcome_unknown":
+                    evidence = app.get("/api/recovery/"+rid, headers=self.admin).raise_for_status().json()
+                    self.assertEqual(evidence["activity"], "unconfirmed")
+                    self.assertNotEqual(evidence["owner"], evidence["drain"]["worker"])
+                    self.assertEqual(evidence["drain"]["active_here"], 0)
                 with patch.object(FileDemo,"run",side_effect=AssertionError("unexpected redispatch")):
                     self.assertEqual(sdk.reconcile(handle)["status"],expected)
                     self.assertEqual(sdk.submit(handle)["status"],expected)

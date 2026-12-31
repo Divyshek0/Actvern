@@ -1,5 +1,5 @@
 """Actvern workspace-isolated synthetic authorization prototype."""
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 import hashlib
 import json
 import os
@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as DBTimeoutError, SQLAlchemyError
 from .request_guard import RequestGuard
+from .recovery import FileActivity, mount_recovery
 from .compatibility import validate_saved
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator, ValidationError
@@ -359,7 +360,9 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
         material = [files.generation, workspace, request_id, action, args]
         return json.dumps({"binding":token_hash(json.dumps(material))})
 
-    def claim_file(con, row, at, agent, admin=None):
+    activity = FileActivity()
+
+    def claim_file(stack, con, row, at, agent, admin=None):
         """Consume permission in the caller's transaction. Never dispatch from lookup."""
         workspace, rid = row["workspace_id"], row["id"]
         seal = binding(workspace, rid, row["action"], row["tool_args"])
@@ -374,8 +377,10 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
         ).values(status="outcome_unknown", result=seal))
         if changed.rowcount != 1:
             raise HTTPException(409, "Request already claimed")
+        # Registration and cleanup surround both commits, including lost acknowledgements.
+        identity = stack.enter_context(activity.track(workspace, rid))
         audit(con, workspace, rid, "tool.claimed", row["agent_id"],
-              {"action":row["action"], "policy_version":row["policy_version"],
+              {**identity, "action":row["action"], "policy_version":row["policy_version"],
                "outcome":"outcome_unknown"}, at)
         # Locks protect authority changes, but time can advance during the writes.
         now = current_time()
@@ -383,9 +388,9 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
             raise HTTPException(401, "Agent credential expired")
         if admin is not None and min(admin["expires_at"], row["approval_expires_at"]) <= now:
             raise HTTPException(409, "Approval or administrator expired")
-        return seal
+        return seal, identity
 
-    def run_claimed_file(row, seal):
+    def run_claimed_file(row, seal, identity):
         # Only the stack frame that saw a successful commit can reach this call.
         # A subsequent pause cannot cancel it. No connection is held during I/O.
         action = row["action"]
@@ -414,7 +419,7 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
             if changed.rowcount != 1:
                 raise HTTPException(409, "File claim changed. Inspect the original request.")
             audit(con, workspace, rid, "tool."+status, row["agent_id"],
-                  {"action":action, "policy_version":row["policy_version"], "outcome":status,
+                  {**identity, "action":action, "policy_version":row["policy_version"], "outcome":status,
                    "duration_ms":duration}, current_time())
             return render(con.execute(select(requests).where(scope)).mappings().one())
 
@@ -448,6 +453,10 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
             return {"record": render(previous) if previous else None}
 
     def execute_action(payload: Action, authorization: str | None, expected_runtime_epoch=None):
+        with ExitStack() as stack:
+            return submit_action(stack, payload, authorization, expected_runtime_epoch)
+
+    def submit_action(stack, payload, authorization, expected_runtime_epoch):
         with store.transaction() as con:
             at=current_time()
             agent=authenticate_agent(con,authorization,at)
@@ -486,8 +495,8 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
             if row["action"] not in FILE_ACTIONS:
                 execute_mock(con,row,at)
                 return render(con.execute(select(requests).where(scoped_request(workspace_id,req_id))).mappings().one())
-            seal = claim_file(con, row, at, agent)
-        return run_claimed_file(row, seal)
+            claim = claim_file(stack, con, row, at, agent)
+        return run_claimed_file(row, *claim)
 
     @app.post("/api/actions")
     def request_action(payload: Action, authorization: str | None = Header(default=None)):
@@ -553,6 +562,10 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
 
     @app.post("/api/approvals/{request_id}")
     def resolve(request_id:str,payload:Resolution,authorization:str|None=Header(default=None)):
+        with ExitStack() as stack:
+            return resolve_action(stack, request_id, payload, authorization)
+
+    def resolve_action(stack, request_id, payload, authorization):
         with store.transaction() as con:
             at=current_time()
             admin=authenticate_admin(con,authorization,at)
@@ -592,8 +605,8 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
                 return render(con.execute(select(requests).where(scope)).mappings().one())
             # Agent, request, policy, runtime and administrator remain locked until
             # commit. The expiry and provision checks above authorize this claim.
-            seal = claim_file(con, row, at, agent, admin)
-        return run_claimed_file(row, seal)
+            claim = claim_file(stack, con, row, at, agent, admin)
+        return run_claimed_file(row, *claim)
 
     @app.get("/api/audit")
     def history(authorization: str | None = Header(default=None)):
@@ -671,6 +684,7 @@ def create_app(path: str, admin_token: str, *, files: FileDemo | None=None, cloc
             return [render(r) for r in con.execute(select(requests).where(requests.c.workspace_id==admin["workspace_id"])
                        .order_by(requests.c.created_at.desc(),requests.c.id).limit(200)).mappings()]
 
+    mount_recovery(app, store, authenticate_admin, current_time, audit, utc_timestamp, activity, enabled)
     mount_runtime(app,store,authenticate_admin,current_time,audit)
     mount_local_management(app,store,authenticate_bootstrap,authenticate_admin,authenticate_agent,current_time,token_hash,audit,render,utc_timestamp)
     return app

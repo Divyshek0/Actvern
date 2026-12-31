@@ -86,9 +86,36 @@ or failed result commit can leave the same state after a partial or complete
 write. A lost result acknowledgement may instead leave a committed result.
 Inspect the original record. Never replay, take over an old claim, or infer
 success from matching bytes. Repeated approvals conflict. There is no
-worker-liveness detection, automatic recovery or manual outcome override.
+automatic recovery or manual outcome override.
 The disposable directory remains outside the database and is not an OS
 sandbox. Restore cannot reconstruct missing effects.
+
+## M2b recovery evidence
+
+An in-memory entry covers claim commit, filesystem I/O and finalization.
+Cleanup runs on exceptions, including lost acknowledgements. A crash loses
+the entry. Correlation uses a random worker incarnation and an attempt ID
+in the existing audit events. Neither identifier authorizes execution.
+Only a matching local entry supports an in-flight observation. A matching
+committed uncertain result records that the handler returned or raised.
+Legacy records, other workers and lost result commits can leave activity
+unconfirmed. Wall-clock age, process IDs, a missing lock or an empty
+local set never authorize takeover. The display is a point-in-time sample.
+
+The administrator endpoints lock the scoped request and read its complete
+event history. A structured observation must match the latest sequence.
+The server supplies actor, time and attempt metadata. No free text, file
+contents, credentials or per-request keys are accepted as evidence. A peer
+can append an inconclusive review while the owner is running. A subsequent
+real result still commits. Retirement is a human attestation, never a
+gateway determination of worker death, file creation or non-creation.
+Audit integrity still depends on the local database and administrator.
+
+The [offline drain procedure](FILE_DEMO.md#offline-drain-and-review)
+requires control of every participating worker and restart mechanism.
+Multiple PostgreSQL clients can report different local counts. Actvern
+cannot prove global quiescence, terminate processes or detect a hidden
+peer. Leave the outcome unknown whenever evidence is insufficient.
 
 ## Out of scope
 

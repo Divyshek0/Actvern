@@ -40,6 +40,46 @@ Prepare the handle before submission and privately retain it with the agent and 
 - A successful close and database commit record executed. A lost HTTP response after that commit is recoverable from this operation's durable record. It describes completion at that time, with no assertion about current file contents.
 - A crash after claiming but before the final commit leaves outcome_unknown, even if no write occurred. A partial file can remain. Neither duplicate calls nor restart redispatch the claim. Check the request and audit history. If the original transaction lacks a committed success, keep the operation unresolved for human review and retire the disposable workspace. A filename or matching bytes cannot prove authorship. There is no automatic repair or exactly-once external execution guarantee.
 
+## Offline drain and review
+
+In **Approvals**, choose **Inspect recovery** for an uncertain request.
+The walkthrough offers the same view. Check the observation time, request,
+attempt, policy and worker. **Refresh evidence** only reads state. A
+recorded handler return does not settle the effect. Unconfirmed activity
+can mean the caller is alive elsewhere. If the original call finishes,
+refresh the request list for its durable result.
+
+**Record unresolved review** appends one administrator observation. A stale
+or repeated submission conflicts. If the response is lost, refresh evidence
+before doing anything else. The outcome and preceding events stay intact.
+
+1. On the dashboard use **Emergency pause**. This invalidates outstanding
+   approvals and prevents new claims. Prevent restarts and keep all other
+   operators from resuming the workspace during the drain.
+2. Use **Check local file activity** on each paused worker, or query
+   `GET /api/recovery/drain` directly with the workspace administrator.
+   Check worker IDs and runtime versions. Wait for zero active calls on
+   each original worker. A load balancer may repeatedly select the same
+   worker. A changed version or missing worker requires investigation.
+3. Stop the original workers and confirm their exit independently with
+   the process supervisor. Account for every process sharing the database
+   and file provision. A snapshot, timeout or lost connection is insufficient.
+   Keep the provision out of service. Do not delete the evidence.
+4. For a retained disposable database, open the paused workspace in a
+   review-only deployment of the gateway without a file provision. Use
+   **Inspect recovery** again. Only attest retirement after independently
+   verifying the full drain and retiring the provision. The server checks
+   the local conditions and records the operator's statement. It cannot
+   check other machines. The temporary walkthrough deletes its fixtures
+   on exit and is unsuitable for a retained-database rehearsal.
+
+Administrator-only `GET /api/recovery/{id}` returns redacted evidence.
+POST to the same path accepts `expected_seq` and reason `reviewed_unresolved`
+or `provision_retired`. The latter also requires the observed
+`runtime_version` and explicit `offline_confirmed` set to true.
+Older claims without attempt metadata cannot receive a retirement record.
+Neither operation invokes a tool, releases a claim or changes its outcome.
+
 Completed and uncertain records survive restart with the same database even without remounting. To continue the same demo after a process restart, only a trusted operator can supply the identical FileDemo configuration, including its generation, absolute root and filesystem identity. The example deliberately uses a fresh provision every run. A backup can predate an effect. Never attach a restored database to the prior live directory.
 
 ## Limits and verification

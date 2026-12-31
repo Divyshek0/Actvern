@@ -60,6 +60,14 @@ def exercise(browser, choice):
             assert output.read_bytes().decode("ascii")==held["tool_args"]["content"]
             page.get_by_role("button",name="Refresh").click()
             expect(page.get_by_text("Outcome unknown · Do not retry")).to_be_visible()
+            page.get_by_role("button",name="Inspect recovery").click()
+            expect(page.get_by_text("Handler returned without a confirmed outcome.", exact=True)).to_be_visible()
+            page.get_by_role("button",name="Record unresolved review").click()
+            expect(page.get_by_text("Reviewed, still unresolved", exact=True)).to_be_visible()
+            page.get_by_role("button",name="Refresh evidence").click()
+            expect(page.get_by_role("button",name="Record unresolved review")).to_have_count(0)
+            expect(page.get_by_role("status")).to_have_text("Outcome unknown")
+            assert output.read_bytes().decode("ascii")==held["tool_args"]["content"]
             expect(page.get_by_text("Readback matches the proposal")).to_have_count(0)
         expect(page.get_by_role("button",name="Approve create")).to_have_count(0)
         page.get_by_role("button",name="End demo").click()
